@@ -4,17 +4,22 @@ from __future__ import annotations
 
 import os
 import random
+import tempfile
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QGuiApplication, QPixmap
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
                                QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
-                               QRadioButton, QScrollArea, QSplitter, QStackedWidget,
+                               QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter,
+                               QStackedWidget,
                                QVBoxLayout, QWidget)
 
 from .. import limits as L
+from .. import media
 from ..device import DeviceError
+from ..dsp import fec as FEC
 from ..dsp import framing as fr
 from ..dsp import signals as sig
 from ..dsp import spectrum as sp
@@ -25,6 +30,13 @@ from .common import (IssuesView, ModemParamsWidget, debounce, labeled_check, set
 
 SIGNALS = ("Data packets", "CW tone", "Two-tone", "Band-limited noise", "Linear chirp")
 APPROX_FULL_SCALE_DBM = 5.0     # rough Pluto CW output at 0 dBFS / 0 dB attenuation
+MAX_WAVEFORM_SAMPLES = 1 << 24  # 16.8 M complex64 samples = 134 MB held in memory
+FILE_FILTER = ("All supported (*.txt *.md *.csv *.json *.log *.xml *.html *.jpg *.jpeg *.png "
+               "*.bmp *.gif *.webp *.tif *.tiff *.wav *.flac *.ogg *.mp3 *.aif *.aiff);;"
+               "Text (*.txt *.md *.csv *.json *.log *.xml *.html *.py *.ini *.yaml);;"
+               "Images (*.jpg *.jpeg *.png *.bmp *.gif *.webp *.tif *.tiff);;"
+               "Sound (*.wav *.flac *.ogg *.mp3 *.aif *.aiff *.au);;"
+               "Any file (*)")
 
 
 class TxTab(QWidget):
@@ -34,6 +46,9 @@ class TxTab(QWidget):
         self.worker: TxStreamWorker | None = None
         self.waveform: sig.Waveform | None = None
         self.issues: list[L.Issue] = []
+        self._media_cache: tuple[tuple, media.Encoded] | None = None
+        self._encoded: media.Encoded | None = None
+        self._player = None
         self._build()
         self._regen = debounce(self, 250, self.regenerate)
         self._regen.start()
@@ -75,32 +90,150 @@ class TxTab(QWidget):
         sv.addWidget(self.pages)
         lv.addWidget(sg)
 
-        # data page
+        # data page: payload -> source encoding -> channel coding -> modulation
         dp = QWidget()
         dv = QVBoxLayout(dp)
         dv.setContentsMargins(0, 0, 0, 0)
-        self.modem = ModemParamsWidget("Packet modem", rx=False)
-        dv.addWidget(self.modem)
+
+        pg_ = QGroupBox("1. Payload")
+        pv = QVBoxLayout(pg_)
         src = QHBoxLayout()
-        self.src_text = QRadioButton("Text")
-        self.src_file = QRadioButton("File")
+        self.src_text = QRadioButton("Typed message")
+        self.src_file = QRadioButton("File (text / image / sound / any)")
         self.src_text.setChecked(True)
-        src.addWidget(QLabel("Payload:"))
         src.addWidget(self.src_text)
         src.addWidget(self.src_file)
         src.addStretch(1)
-        dv.addLayout(src)
+        pv.addLayout(src)
         self.text = QPlainTextEdit("Hello from ADALM-PLUTO!")
         self.text.setMaximumHeight(80)
-        dv.addWidget(self.text)
+        pv.addWidget(self.text)
         frow = QHBoxLayout()
         self.file_path = QLineEdit()
-        self.file_path.setPlaceholderText("Select a file (max ~61 kB)")
+        self.file_path.setPlaceholderText("Select a text file, image, sound file or any file")
         browse = QPushButton("Browse...")
         browse.clicked.connect(self._browse)
         frow.addWidget(self.file_path, 1)
         frow.addWidget(browse)
-        dv.addLayout(frow)
+        pv.addLayout(frow)
+        trow = QFormLayout()
+        self.media_type = QComboBox()
+        self.media_type.addItems(["Auto (from extension)", "Text", "Image", "Audio",
+                                  "Raw file (bytes as-is)"])
+        self.media_type.setToolTip("How the file is source-encoded before transmission")
+        trow.addRow("Treat file as", self.media_type)
+        pv.addLayout(trow)
+        dv.addWidget(pg_)
+
+        eg = QGroupBox("2. Source encoding")
+        ev = QVBoxLayout(eg)
+        self.enc_pages = QStackedWidget()
+        # 0: typed message
+        mp = QLabel("Typed messages are sent as plain UTF-8 text.")
+        mp.setWordWrap(True)
+        mp.setStyleSheet("color: #9aa3b2")
+        self.enc_pages.addWidget(mp)
+        # 1: text file
+        tpw = QWidget()
+        tpf = QFormLayout(tpw)
+        tpf.setContentsMargins(0, 0, 0, 0)
+        self.txt_zlib = labeled_check("Compress (zlib)", True, "Lossless; text typically shrinks "
+                                                                "2-4x")
+        tpf.addRow(self.txt_zlib)
+        self.enc_pages.addWidget(tpw)
+        # 2: image
+        ipw = QWidget()
+        ipf = QFormLayout(ipw)
+        ipf.setContentsMargins(0, 0, 0, 0)
+        self.img_dim = QSpinBox()
+        self.img_dim.setRange(16, 4096)
+        self.img_dim.setValue(320)
+        self.img_dim.setSingleStep(16)
+        self.img_dim.setSuffix(" px")
+        self.img_dim.setToolTip("Longest side after scaling (aspect ratio kept)")
+        self.img_fmt = QComboBox()
+        self.img_fmt.addItems(media.IMAGE_FORMATS)
+        self.img_fmt.setToolTip("JPEG / WebP: lossy, small. PNG: lossless, large.")
+        self.img_q = QSpinBox()
+        self.img_q.setRange(1, 100)
+        self.img_q.setValue(60)
+        self.img_q.setToolTip("Lossy quality: lower = smaller file, more artefacts")
+        self.img_gray = labeled_check("Grayscale", False, "Drop colour (about 1/3 smaller)")
+        ipf.addRow("Max size", self.img_dim)
+        ipf.addRow("Format", self.img_fmt)
+        ipf.addRow("Quality", self.img_q)
+        ipf.addRow(self.img_gray)
+        self.enc_pages.addWidget(ipw)
+        # 3: audio
+        apw = QWidget()
+        apf = QFormLayout(apw)
+        apf.setContentsMargins(0, 0, 0, 0)
+        self.aud_rate = QComboBox()
+        self.aud_rate.addItems([f"{r} Hz" for r in media.AUDIO_RATES])
+        self.aud_rate.setToolTip("Audio bandwidth = rate / 2 (8 kHz = telephone quality)")
+        self.aud_codec = QComboBox()
+        self.aud_codec.addItems(media.AUDIO_CODECS)
+        self.aud_codec.setToolTip("IMA ADPCM: 4 bits/sample, smallest.\n"
+                                  "mu-law: 8-bit logarithmic (telephony).\n"
+                                  "PCM: linear 8 or 16 bits.")
+        self.aud_len = spin(0.5, 600, 10, 1, 1, "s", "Longer files are cut to this duration")
+        self.aud_norm = labeled_check("Normalize level", True, "Scale the peak to -0.2 dBFS")
+        apf.addRow("Sample rate", self.aud_rate)
+        apf.addRow("Codec", self.aud_codec)
+        apf.addRow("Max duration", self.aud_len)
+        apf.addRow(self.aud_norm)
+        self.enc_pages.addWidget(apw)
+        # 4: raw file
+        rpw = QWidget()
+        rpf = QFormLayout(rpw)
+        rpf.setContentsMargins(0, 0, 0, 0)
+        self.raw_zlib = labeled_check("Compress (zlib)", True, "Lossless; skipped automatically "
+                                                                "when it does not help")
+        rpf.addRow(self.raw_zlib)
+        self.enc_pages.addWidget(rpw)
+        ev.addWidget(self.enc_pages)
+        prow = QHBoxLayout()
+        self.preview_img = QLabel()
+        self.preview_img.setAlignment(Qt.AlignCenter)
+        self.preview_img.setStyleSheet("background: #15171c; border: 1px solid #2f3542;")
+        self.preview_img.setMinimumHeight(120)
+        self.preview_img.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.preview_img.hide()
+        prow.addWidget(self.preview_img, 1)
+        ev.addLayout(prow)
+        self.play_btn = QPushButton("▶  Play encoded audio")
+        self.play_btn.setToolTip("Hear the audio exactly as the receiver will rebuild it")
+        self.play_btn.clicked.connect(self._play_preview)
+        self.play_btn.hide()
+        ev.addWidget(self.play_btn)
+        self.enc_info = QLabel("")
+        self.enc_info.setWordWrap(True)
+        self.enc_info.setStyleSheet("color: #9aa3b2")
+        ev.addWidget(self.enc_info)
+        dv.addWidget(eg)
+
+        cg = QGroupBox("3. Channel coding")
+        cfm = QFormLayout(cg)
+        self.fec = QComboBox()
+        self.fec.addItems([FEC.FEC_NAMES[c] for c in sorted(FEC.FEC_NAMES)])
+        self.fec.setToolTip("Forward error correction of every frame body (the header is "
+                            "always Golay-protected and tells the receiver which code is used).\n"
+                            "Repetition 3: rate 1/3, soft combining (+4.8 dB).\n"
+                            "Hamming (7,4): rate 4/7, fixes 1 bit per 7.\n"
+                            "Golay (24,12): rate 1/2, fixes 3 bits per 24.")
+        self.interleave = labeled_check("Interleave", True, "Spread each codeword over the "
+                                                            "frame so bursts of errors stay "
+                                                            "correctable")
+        cfm.addRow("FEC", self.fec)
+        cfm.addRow(self.interleave)
+        self.fec_info = QLabel("")
+        self.fec_info.setWordWrap(True)
+        self.fec_info.setStyleSheet("color: #9aa3b2")
+        cfm.addRow(self.fec_info)
+        dv.addWidget(cg)
+
+        self.modem = ModemParamsWidget("4. Modulation", rx=False)
+        dv.addWidget(self.modem)
         mrow = QFormLayout()
         self.mode = QComboBox()
         self.mode.addItems(["Repeat continuously (cyclic buffer)", "Send once (streamed)"])
@@ -144,6 +277,10 @@ class TxTab(QWidget):
         self.i_papr = stat_label()
         self.i_buf = stat_label()
         self.i_pwr = stat_label()
+        self.i_link = stat_label()
+        for lbl in (self.i_occ, self.i_papr, self.i_buf, self.i_pwr, self.i_link):
+            lbl.setWordWrap(True)
+        inf.addRow("Payload on air", self.i_link)
         inf.addRow("Occupied bandwidth", self.i_occ)
         inf.addRow("PAPR / RMS level", self.i_papr)
         inf.addRow("Buffer", self.i_buf)
@@ -172,6 +309,7 @@ class TxTab(QWidget):
         scroll.setWidgetResizable(True)
         scroll.setWidget(left)
         scroll.setMinimumWidth(430)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)   # fit the column width
 
         # preview plots
         right = QSplitter(Qt.Vertical)
@@ -215,6 +353,12 @@ class TxTab(QWidget):
         self.file_path.textChanged.connect(self._changed)
         self.src_text.toggled.connect(self._changed)
         self.modem.changed.connect(self._changed)
+        for w in (self.media_type, self.img_fmt, self.aud_rate, self.aud_codec, self.fec):
+            w.currentIndexChanged.connect(self._changed)
+        for w in (self.img_dim, self.img_q, self.aud_len):
+            w.valueChanged.connect(self._changed)
+        for w in (self.txt_zlib, self.raw_zlib, self.img_gray, self.aud_norm, self.interleave):
+            w.toggled.connect(self._changed)
         self._set_running(False)
 
     # ------------------------------------------------------------- device
@@ -240,7 +384,7 @@ class TxTab(QWidget):
 
     # ---------------------------------------------------------- generation
     def _browse(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "File to transmit")
+        path, _ = QFileDialog.getOpenFileName(self, "File to transmit", "", FILE_FILTER)
         if path:
             self.file_path.setText(path)
             self.src_file.setChecked(True)
@@ -248,38 +392,152 @@ class TxTab(QWidget):
     def _changed(self) -> None:
         self._regen.start()
 
+    def encode_settings(self) -> media.EncodeSettings:
+        mtype = self._file_media_type()
+        return media.EncodeSettings(
+            compress=(self.txt_zlib if mtype == media.MEDIA_TEXT else self.raw_zlib).isChecked(),
+            img_max_dim=self.img_dim.value(), img_gray=self.img_gray.isChecked(),
+            img_format=self.img_fmt.currentText(), img_quality=self.img_q.value(),
+            audio_rate=media.AUDIO_RATES[self.aud_rate.currentIndex()],
+            audio_codec=self.aud_codec.currentText(), audio_max_s=self.aud_len.value(),
+            audio_normalize=self.aud_norm.isChecked())
+
+    def _file_media_type(self) -> int:
+        i = self.media_type.currentIndex()
+        if i == 0:
+            return media.detect_type(self.file_path.text().strip())
+        return (media.MEDIA_TEXT, media.MEDIA_IMAGE, media.MEDIA_AUDIO, media.MEDIA_FILE)[i - 1]
+
     def _payload(self) -> tuple[int, bytes]:
-        if self.src_file.isChecked():
-            path = self.file_path.text().strip()
-            if not path or not os.path.isfile(path):
-                raise ValueError("Select an existing file to send.")
-            with open(path, "rb") as fh:
-                data = fh.read()
-            return fr.KIND_FILE, fr.encode_file_payload(os.path.basename(path), data)
-        text = self.text.toPlainText()
-        if not text:
-            raise ValueError("Enter some text to send.")
-        return fr.KIND_TEXT, text.encode("utf-8")
+        """(frame kind, bytes to fragment); updates the source-encoding preview."""
+        if not self.src_file.isChecked():
+            self.enc_pages.setCurrentIndex(0)
+            self._show_preview(None)
+            text = self.text.toPlainText()
+            if not text:
+                raise ValueError("Enter some text to send.")
+            data = text.encode("utf-8")
+            self.enc_info.setText(f"{len(text)} characters = {len(data)} bytes")
+            return fr.KIND_TEXT, data
+        mtype = self._file_media_type()
+        self.enc_pages.setCurrentIndex(1 + mtype)
+        path = self.file_path.text().strip()
+        if not path or not os.path.isfile(path):
+            self._show_preview(None)
+            self.enc_info.setText("")
+            raise ValueError("Select an existing file to send.")
+        settings = self.encode_settings()
+        st = os.stat(path)
+        key = (path, st.st_mtime, st.st_size, mtype, settings.key(mtype))
+        if self._media_cache is None or self._media_cache[0] != key:
+            QGuiApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                enc = media.encode_file(path, mtype, settings)
+            except ValueError:
+                self._show_preview(None)
+                self.enc_info.setText("")
+                raise
+            except Exception as exc:          # codec / file errors
+                self._show_preview(None)
+                self.enc_info.setText("")
+                raise ValueError(f"Could not encode the file: {exc}") from exc
+            finally:
+                QGuiApplication.restoreOverrideCursor()
+            self._media_cache = (key, enc)
+        enc = self._media_cache[1]
+        self._show_preview(enc)
+        ratio = enc.original_size / max(1, len(enc.container))
+        sizes = f"{_fmt_bytes(enc.original_size)} -> {_fmt_bytes(len(enc.container))}"
+        if ratio >= 1.05:
+            sizes += f"  ({ratio:.1f}x smaller)"
+        self.enc_info.setText(f"{media.MEDIA_NAMES[enc.media_type]}: {enc.summary}\n{sizes}")
+        return fr.KIND_FILE, enc.container
+
+    def _show_preview(self, enc: media.Encoded | None) -> None:
+        if enc is self._encoded:
+            return
+        self._encoded = enc
+        img = enc.preview.get("image") if enc else None
+        if img:
+            pm = QPixmap()
+            pm.loadFromData(img)
+            box_w = max(160, self.enc_info.width() - 4)
+            if pm.width() > box_w or pm.height() > 220:
+                pm = pm.scaled(box_w, 220, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self.preview_img.setPixmap(pm)
+            self.preview_img.setToolTip("Image as the receiver will get it")
+            self.preview_img.show()
+        else:
+            self.preview_img.clear()
+            self.preview_img.hide()
+        self.play_btn.setVisible(bool(enc and "pcm" in enc.preview))
+
+    def _play_preview(self) -> None:
+        enc = self._encoded
+        if not enc or "pcm" not in enc.preview:
+            return
+        try:
+            from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+        except ImportError:
+            QMessageBox.information(self, "Play", "QtMultimedia is not available.")
+            return
+        path = os.path.join(tempfile.gettempdir(), "pluto_com_lite_preview.wav")
+        if self._player is not None:
+            self._player.stop()
+            self._player.setSource(QUrl())
+        with open(path, "wb") as fh:
+            fh.write(media.wav_bytes(enc.preview["pcm"], enc.preview["rate"]))
+        if self._player is None:
+            self._audio_out = QAudioOutput(self)
+            self._player = QMediaPlayer(self)
+            self._player.setAudioOutput(self._audio_out)
+        self._player.setSource(QUrl.fromLocalFile(path))
+        self._player.play()
 
     def regenerate(self) -> None:
         fs = self.fs.value() * 1e6
         kind = self.kind.currentText()
         issues: list[L.Issue] = []
         self.waveform = None
+        self.i_link.setText("-")
         try:
             if kind == "Data packets":
                 p = self.modem.params()
                 self.modem.show_derived(fs)
                 sps_err = abs(fs / p.symbol_rate - round(fs / p.symbol_rate)) > 1e-6
+                code = FEC.FEC_BY_NAME[self.fec.currentText()]
+                inter = self.interleave.isChecked() and code != FEC.FEC_NONE
+                net = p.bit_rate() * FEC.rate(code)
+                self.fec_info.setText(f"code rate {FEC.rate(code):.3g}: "
+                                      f"{L.fmt_hz(p.bit_rate())[:-2]}b/s on air -> "
+                                      f"{L.fmt_hz(net)[:-2]}b/s of data")
+                self.i_link.setText("-")
                 if not sps_err and fs / p.symbol_rate >= 2:
                     k, data = self._payload()
-                    frames = fr.fragment(k, data, random.randrange(256))
-                    iq = Modulator(p, fs).transmission(frames, self.gap.value() * 1e-3)
+                    frames = fr.fragment(k, data, random.randrange(256), code, inter)
+                    mod = Modulator(p, fs)
+                    gap = self.gap.value() * 1e-3
+                    n = mod.transmission_samples(frames, gap)
+                    if n > MAX_WAVEFORM_SAMPLES:
+                        raise ValueError(
+                            f"The waveform would need {n / 1e6:.0f} M samples "
+                            f"({n / fs:.1f} s at this sample rate; max "
+                            f"{MAX_WAVEFORM_SAMPLES / 1e6:.1f} M). Encode the file smaller, "
+                            "use fewer samples per symbol, more bits per symbol or a "
+                            "lighter FEC.")
+                    if len(frames) > 50:
+                        QGuiApplication.setOverrideCursor(Qt.WaitCursor)
+                    try:
+                        iq = mod.transmission(frames, gap)
+                    finally:
+                        if len(frames) > 50:
+                            QGuiApplication.restoreOverrideCursor()
                     secs = len(iq) / fs
+                    self.i_link.setText(f"{_fmt_bytes(len(data))} in {len(frames)} frame(s), "
+                                        f"{secs:.2f} s per pass "
+                                        f"(≈ {len(data) * 8 / secs / 1e3:.1f} kb/s net)")
                     self.waveform = sig.Waveform(
-                        iq, p.occupied_bw(),
-                        f"{p.modulation} {len(frames)} frame(s), {len(data)} bytes, "
-                        f"{secs * 1e3:.1f} ms on air per pass")
+                        iq, p.occupied_bw(), f"{p.modulation} + {self.fec.currentText()}")
             elif kind == "CW tone":
                 self.waveform = sig.tones([self.tone_f.value() * 1e3], fs)
             elif kind == "Two-tone":
@@ -461,3 +719,11 @@ class TxTab(QWidget):
     def shutdown(self) -> None:
         if self.stop_btn.isEnabled():
             self.stop()
+
+
+def _fmt_bytes(n: int) -> str:
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 ** 2:
+        return f"{n / 1024:.1f} kB"
+    return f"{n / 1024 ** 2:.2f} MB"

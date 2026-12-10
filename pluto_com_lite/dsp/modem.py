@@ -1,17 +1,21 @@
-"""Burst packet modem: 2-FSK / GFSK (non-coherent) and BPSK / QPSK (coherent, RRC).
+"""Burst packet modem: 2-FSK / GFSK (non-coherent) and BPSK / QPSK / 8PSK / 16QAM
+(coherent, RRC).
 
-Transmitter: frames from :mod:`framing` are mapped to symbols and shaped
-(RRC for PSK, rectangular/Gaussian frequency pulses for FSK).
+Transmitter: frames from :mod:`framing` are mapped to symbols (Gray-coded
+constellations) and shaped (RRC for the linear modulations, rectangular/Gaussian
+frequency pulses for FSK). Lead-in, preamble and sync are always BPSK so the
+receiver can acquire every linear modulation the same way.
 
 Receiver (streaming, block based):
 
 * **FSK**: channel low-pass -> FM discriminator -> integrate&dump (moving
   average over one symbol) -> normalized, DC-insensitive correlation with the
   preamble+sync pattern. The preamble mean gives the carrier offset (CFO).
-* **PSK**: channel low-pass -> CFO estimate with the M-th power method
-  (M = 2 for BPSK, 4 for QPSK) -> de-rotation -> RRC matched filter ->
-  normalized correlation with the BPSK preamble+sync -> data-aided phase /
-  residual-frequency estimate -> decision-directed PLL for the payload.
+* **PSK / QAM**: channel low-pass -> CFO estimate with the M-th power method
+  (M = 2 BPSK, 4 QPSK/16QAM, 8 8PSK) -> de-rotation -> RRC matched filter ->
+  normalized correlation with the BPSK preamble+sync -> data-aided phase,
+  amplitude and residual-frequency estimate -> block-wise M-th power phase
+  tracker -> max-log soft demapper (soft bits feed the FEC decoder).
 
 Samples are kept across calls so frames straddling buffer boundaries decode.
 """
@@ -28,7 +32,10 @@ from scipy import signal
 
 from . import framing as fr
 
-MODULATIONS = ("2FSK", "GFSK", "BPSK", "QPSK")
+MODULATIONS = ("2FSK", "GFSK", "BPSK", "QPSK", "8PSK", "16QAM")
+LINEAR = ("BPSK", "QPSK", "8PSK", "16QAM")
+BITS_PER_SYMBOL = {"2FSK": 1, "GFSK": 1, "BPSK": 1, "QPSK": 2, "8PSK": 3, "16QAM": 4}
+CARRIER_POWER = {"BPSK": 2, "QPSK": 4, "8PSK": 8, "16QAM": 4}   # M of the M-th power estimator
 _FFT_WORKERS = max(1, min(4, (os.cpu_count() or 2) // 2))
 
 
@@ -44,11 +51,12 @@ class ModemParams:
 
     @property
     def is_psk(self) -> bool:
-        return self.modulation in ("BPSK", "QPSK")
+        """Linear (coherent, RRC-shaped) modulation: PSK or QAM."""
+        return self.modulation in LINEAR
 
     @property
     def bits_per_symbol(self) -> int:
-        return 2 if self.modulation == "QPSK" else 1
+        return BITS_PER_SYMBOL[self.modulation]
 
     @property
     def deviation(self) -> float:
@@ -102,6 +110,43 @@ def lowpass_taps(cutoff: float, fs: float) -> np.ndarray | None:
 
 
 # --------------------------------------------------------------------------- #
+# Constellations (unit average power, Gray-coded)
+# --------------------------------------------------------------------------- #
+def constellation(modulation: str) -> tuple[np.ndarray, np.ndarray]:
+    """``(points[M], labels[M, bits])``: point i carries bits ``labels[i]`` (MSB first)."""
+    bps = BITS_PER_SYMBOL[modulation]
+    m = 1 << bps
+    labels = ((np.arange(m)[:, None] >> np.arange(bps - 1, -1, -1)) & 1).astype(np.uint8)
+    if modulation == "BPSK":
+        pts = 1.0 - 2.0 * labels[:, 0]
+    elif modulation == "QPSK":
+        pts = ((1 - 2.0 * labels[:, 0]) + 1j * (1 - 2.0 * labels[:, 1])) / np.sqrt(2)
+    elif modulation == "8PSK":
+        k = np.arange(8)
+        gray = k ^ (k >> 1)                       # neighbours differ in one bit
+        pts = np.empty(8, np.complex128)
+        pts[gray] = np.exp(2j * np.pi * k / 8)
+    elif modulation == "16QAM":
+        level = {(0, 0): -3, (0, 1): -1, (1, 1): 1, (1, 0): 3}   # Gray per axis
+        i = np.array([level[(a, b)] for a, b in labels[:, :2]])
+        q = np.array([level[(a, b)] for a, b in labels[:, 2:]])
+        pts = (i + 1j * q) / np.sqrt(10)
+    else:
+        raise ValueError(modulation)
+    return np.asarray(pts, np.complex128), labels
+
+
+def soft_demap(r: np.ndarray, points: np.ndarray, labels: np.ndarray) -> np.ndarray:
+    """Max-log LLR per bit (> 0 = bit 1), flattened in transmission order."""
+    d = np.abs(r[:, None] - points[None, :]) ** 2
+    out = np.empty((len(r), labels.shape[1]))
+    for b in range(labels.shape[1]):
+        one = labels[:, b] == 1
+        out[:, b] = d[:, ~one].min(axis=1) - d[:, one].min(axis=1)
+    return out.ravel()
+
+
+# --------------------------------------------------------------------------- #
 # Modulator
 # --------------------------------------------------------------------------- #
 class Modulator:
@@ -111,18 +156,19 @@ class Modulator:
         self.sps = params.sps(fs)
         if params.is_psk:
             self.rrc = rrc_taps(self.sps, params.rolloff)
+            pts, labels = constellation(params.modulation)
+            weights = 1 << np.arange(labels.shape[1] - 1, -1, -1)
+            self._by_value = np.empty(len(pts), np.complex128)
+            self._by_value[labels @ weights] = pts
+            self._weights = weights
 
     def _psk_symbols(self, bits: np.ndarray) -> np.ndarray:
         n_ref = fr.LEADIN_BITS + fr.PREAMBLE_BITS + fr.SYNC_BITS
         ref = 1.0 - 2.0 * bits[:n_ref]                        # BPSK lead-in/preamble/sync
         body = bits[n_ref:]
-        if self.p.modulation == "QPSK":
-            if len(body) % 2:
-                body = np.append(body, 0)
-            b = body.reshape(-1, 2)
-            data = ((1 - 2.0 * b[:, 0]) + 1j * (1 - 2.0 * b[:, 1])) / np.sqrt(2)
-        else:
-            data = 1.0 - 2.0 * body
+        bps = self.p.bits_per_symbol
+        body = np.concatenate([body, np.zeros((-len(body)) % bps, np.uint8)])
+        data = self._by_value[body.reshape(-1, bps) @ self._weights]
         tail = 1.0 - 2.0 * fr._alternating(4)
         return np.concatenate([ref, data, tail]).astype(np.complex128)
 
@@ -144,14 +190,35 @@ class Modulator:
         x[-ramp_len:] *= ramp[::-1]
         return x
 
+    def gap_samples(self, gap_s: float) -> int:
+        return max(int(gap_s * self.fs), 32 * self.sps)
+
+    def frame_samples(self, header: fr.Header) -> int:
+        """Exact length of :meth:`frame` for this header (without the gap)."""
+        nbits = fr.frame_len_bits(header)
+        if self.p.is_psk:
+            n_ref = fr.LEADIN_BITS + fr.PREAMBLE_BITS + fr.SYNC_BITS
+            nsym = n_ref + -(-(nbits - n_ref) // self.p.bits_per_symbol) + 4
+            return (nsym - 1) * self.sps + len(self.rrc)
+        return (nbits + 2) * self.sps
+
+    def transmission_samples(self, frames: list[tuple[fr.Header, bytes]], gap_s: float) -> int:
+        gap = self.gap_samples(gap_s)
+        return sum(self.frame_samples(h) + gap for h, _ in frames)
+
     def transmission(self, frames: list[tuple[fr.Header, bytes]], gap_s: float) -> np.ndarray:
-        """All frames separated by gaps of silence, peak-normalized to 1."""
-        gap = np.zeros(max(int(gap_s * self.fs), 32 * self.sps), dtype=np.complex128)
-        parts = []
+        """All frames separated by gaps of silence, peak-normalized to 1 (complex64)."""
+        gap = self.gap_samples(gap_s)
+        out = np.zeros(self.transmission_samples(frames, gap_s), dtype=np.complex64)
+        pos = 0
         for hdr, payload in frames:
-            parts += [self.frame(hdr, payload), gap]
-        x = np.concatenate(parts)
-        return (x / np.max(np.abs(x))).astype(np.complex64)
+            f = self.frame(hdr, payload)
+            out[pos:pos + len(f)] = f
+            pos += len(f) + gap
+        peak = float(np.max(np.abs(out))) if len(out) else 0.0
+        if peak > 0:
+            out /= peak
+        return out
 
 
 # --------------------------------------------------------------------------- #
@@ -166,6 +233,7 @@ class DecodedFrame:
     snr_db: float
     rho: float
     abs_index: int
+    corrected: int = 0          # bit errors fixed by the FEC
 
 
 @dataclass
@@ -176,11 +244,13 @@ class RxStats:
     cfo_hz: float = float("nan")
     snr_db: float = float("nan")
     rho_max: float = 0.0
+    fec_corrected: int = 0      # cumulative bit errors fixed by the FEC
+    fec_name: str = "-"         # FEC of the last good frame
     view: dict = field(default_factory=dict)   # data for the demodulator plot
 
 
 class PacketReceiver:
-    HDR_BITS = fr.HEADER_BYTES * 8
+    HDR_BITS = fr.HEADER_CODED_BITS
 
     def __init__(self, params: ModemParams, fs: float):
         self.p = params
@@ -195,7 +265,8 @@ class PacketReceiver:
             self.ref = 1.0 - 2.0 * self.ref_bits                    # BPSK +-1
             self.rrc = rrc_taps(self.sps, params.rolloff)
             self.mf_delay = (len(self.rrc) - 1) // 2
-            self.M = 2 if params.modulation == "BPSK" else 4
+            self.M = CARRIER_POWER[params.modulation]
+            self.points, self.labels = constellation(params.modulation)
             cutoff = params.occupied_bw() / 2 + params.max_cfo
         else:
             ref = 2.0 * self.ref_bits - 1.0
@@ -278,9 +349,6 @@ class PacketReceiver:
                                   distance=max(1, (self.K * self.sps) // 2))
         return pk
 
-    def _body_symbols(self, length: int) -> int:
-        return int(np.ceil(fr.body_len_bits(length) / self.p.bits_per_symbol))
-
     # -------------------------------------------------------------------- FSK
     def _process_fsk(self):
         d = self._buf.astype(np.float64)
@@ -299,19 +367,19 @@ class PacketReceiver:
             pre = d[idx(0, fr.PREAMBLE_BITS - 2)]
             mu = pre.mean()
             amp = np.mean(np.abs(pre - mu)) or 1.0
-            hdr = fr.parse_header(d[idx(K, self.HDR_BITS)] > mu)
+            hdr = fr.parse_header((d[idx(K, self.HDR_BITS)] - mu) / amp)
             cfo = mu * self.p.deviation
-            if not hdr.plausible():
+            if hdr is None:
                 self.stats.header_fail += 1
                 self._last_end = self._abs0 + p + K * sps
                 continue
-            nb = fr.body_len_bits(hdr.length)
+            nb = self.HDR_BITS + fr.body_coded_bits(hdr)
             pos = idx(K, nb)
             if pos[-1] >= L:
                 defer = p
                 break
             soft = (d[pos] - mu) / amp
-            res = fr.parse_body(soft > 0)
+            res = fr.parse_body(hdr, soft[self.HDR_BITS:])
             mag = np.abs(soft)
             snr = 10 * np.log10(np.mean(mag) ** 2 / max(np.var(mag), 1e-12))
             frames.append(self._finish(res, hdr, cfo, snr, rho[p], p, K + nb))
@@ -365,19 +433,19 @@ class PacketReceiver:
                 k = K + np.arange(n_sym)
                 return y[p + k * sps] * np.exp(-1j * (phi0 + omega * k)) / amp
 
-            hbits, _, _ = self._dd_demod(symbols(hdr_syms))
-            hdr = fr.parse_header(hbits)
+            hsoft, _, _ = self._dd_demod(symbols(hdr_syms))
+            hdr = fr.parse_header(hsoft)
             cfo = self._cfo + omega * self.p.symbol_rate / (2 * np.pi)
-            if not hdr.plausible():
+            if hdr is None:
                 self.stats.header_fail += 1
                 self._last_end = self._abs0 + p + K * sps
                 continue
-            nsym = self._body_symbols(hdr.length)
+            nsym = -(-(self.HDR_BITS + fr.body_coded_bits(hdr)) // bps)
             if p + (K + nsym) * sps >= valid:
                 defer = p
                 break
-            bits, r, dec = self._dd_demod(symbols(nsym))
-            res = fr.parse_body(bits[: fr.body_len_bits(hdr.length)])
+            soft, r, dec = self._dd_demod(symbols(nsym))
+            res = fr.parse_body(hdr, soft[self.HDR_BITS:])
             err = np.mean(np.abs(r - dec) ** 2)
             snr = 10 * np.log10(1.0 / max(err, 1e-12))
             frames.append(self._finish(res, hdr, cfo, snr, rho[p], p, K + nsym))
@@ -387,33 +455,32 @@ class PacketReceiver:
     PHASE_BLOCK = 32
 
     def _dd_demod(self, s: np.ndarray):
-        """Residual phase tracking + decisions; returns (bits, corrected symbols, decisions).
+        """Residual phase tracking + decisions.
 
-        Vectorized non-data-aided tracker: per block of PHASE_BLOCK symbols the
-        M-th power removes the modulation (BPSK s^2 = 1, QPSK -s^4 = 1), the
-        block phases are unwrapped (continuity from the preamble-corrected start)
-        and interpolated across symbols. Equivalent to a slow PLL, ~50x faster
-        than a per-symbol Python loop."""
-        qpsk = self.p.modulation == "QPSK"
-        m = 4 if qpsk else 2
+        Returns (soft bits, corrected symbols, hard decisions). Vectorized
+        non-data-aided tracker: per block of PHASE_BLOCK symbols the M-th power
+        removes the modulation (BPSK s^2 = 1, QPSK and 16QAM -s^4 > 0,
+        8PSK s^8 = 1), the block phases are unwrapped (continuity from the
+        preamble-corrected start) and interpolated across symbols. Equivalent to
+        a slow PLL, ~50x faster than a per-symbol Python loop."""
+        mod = self.p.modulation
+        m = self.M
         n = len(s)
         b = self.PHASE_BLOCK
         nb = max(1, int(np.ceil(n / b)))
         pad = np.zeros(nb * b, dtype=np.complex128)
         pad[:n] = s
         blocks = pad.reshape(nb, b)
-        v = (-(blocks ** 4) if qpsk else blocks ** 2).sum(axis=1)
+        v = blocks ** m
+        if mod in ("QPSK", "16QAM"):
+            v = -v
+        v = v.sum(axis=1)
         ph = np.unwrap(np.concatenate([[0.0], np.angle(v)]))[1:] / m
         centers = (np.arange(nb) + 0.5) * b
         phase = np.interp(np.arange(n), centers, ph) if nb > 1 else np.full(n, ph[0])
         r = s * np.exp(-1j * phase)
-        if qpsk:
-            dec = (np.sign(r.real) + 1j * np.sign(r.imag)) / np.sqrt(2)
-            bits = np.column_stack([dec.real < 0, dec.imag < 0]).ravel()
-        else:
-            dec = np.sign(r.real).astype(np.complex128)
-            bits = dec.real < 0
-        return bits.astype(np.uint8), r, dec
+        dec = self.points[np.argmin(np.abs(r[:, None] - self.points[None, :]), axis=1)]
+        return soft_demap(r, self.points, self.labels), r, dec
 
     # ---------------------------------------------------------------- common
     def _finish(self, res, hdr, cfo, snr, rho, p, n_sym) -> DecodedFrame:
@@ -425,5 +492,7 @@ class PacketReceiver:
             return DecodedFrame(hdr, b"", False, cfo, snr, float(rho), self._abs0 + p)
         st.frames_ok += 1
         self._last_end = self._abs0 + p + n_sym * self.sps
-        h, payload = res
-        return DecodedFrame(h, payload, True, cfo, snr, float(rho), self._abs0 + p)
+        payload, corrected = res
+        st.fec_corrected += corrected
+        st.fec_name = fr.F.FEC_NAMES.get(hdr.fec, "?") + (" + interleaver" if hdr.interleave else "")
+        return DecodedFrame(hdr, payload, True, cfo, snr, float(rho), self._abs0 + p, corrected)

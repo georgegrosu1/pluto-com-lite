@@ -9,12 +9,13 @@ from datetime import datetime
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox,
                                QHBoxLayout, QHeaderView, QLabel, QPushButton, QScrollArea,
                                QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .. import limits as L
+from .. import media
 from ..dsp import framing as fr
 from ..workers import RxSettings, RxWorker
 from .common import (IssuesView, LevelMeter, ModemParamsWidget, debounce, labeled_check,
@@ -32,6 +33,7 @@ class RxTab(QWidget):
         self.worker: RxWorker | None = None
         self.issues: list[L.Issue] = []
         self._rows: dict[tuple, int] = {}
+        self._player = None
         self._validate_later = debounce(self, 150, self._on_settings_changed)
         self._build()
         self.validate()
@@ -109,6 +111,7 @@ class RxTab(QWidget):
         self.meter = LevelMeter()
         self.s_peak, self.s_gain, self.s_rssi, self.s_tput = (stat_label() for _ in range(4))
         self.s_cfo, self.s_snr, self.s_frames, self.s_sync = (stat_label() for _ in range(4))
+        self.s_fec, self.s_fixed, self.s_prog = (stat_label() for _ in range(3))
         g.addWidget(QLabel("RMS level"), 0, 0)
         g.addWidget(self.meter, 0, 1, 1, 7)
         for i, (name, w) in enumerate([("Peak", self.s_peak), ("Gain", self.s_gain),
@@ -118,6 +121,12 @@ class RxTab(QWidget):
                                        ("Sync corr.", self.s_sync)]):
             g.addWidget(QLabel(name), 1 + i // 4, (i % 4) * 2)
             g.addWidget(w, 1 + i // 4, (i % 4) * 2 + 1)
+        g.addWidget(QLabel("FEC"), 3, 0)
+        g.addWidget(self.s_fec, 3, 1, 1, 3)
+        g.addWidget(QLabel("Bits fixed by FEC"), 3, 4)
+        g.addWidget(self.s_fixed, 3, 5)
+        g.addWidget(QLabel("Receiving"), 3, 6)
+        g.addWidget(self.s_prog, 3, 7)
         rv.addWidget(strip)
 
         plots = QSplitter(Qt.Vertical)
@@ -165,10 +174,39 @@ class RxTab(QWidget):
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(["Time", "Type", "ID", "Content", "Bytes",
                                               "Repeats", "SNR / offset"])
-        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        hh = self.table.horizontalHeader()
+        for col in range(7):
+            hh.setSectionResizeMode(col, QHeaderView.Stretch if col == 3
+                                    else QHeaderView.ResizeToContents)
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
-        mv.addWidget(self.table)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setToolTip("Double-click a file to open it")
+        self.table.cellDoubleClicked.connect(lambda r, _c: self._open_row(r))
+        self.table.currentCellChanged.connect(lambda r, *_: self._preview_row(r))
+        body = QSplitter(Qt.Horizontal)
+        body.addWidget(self.table)
+        pw = QWidget()
+        pv = QVBoxLayout(pw)
+        pv.setContentsMargins(0, 0, 0, 0)
+        self.rx_img = QLabel("Received images\nare shown here")
+        self.rx_img.setAlignment(Qt.AlignCenter)
+        self.rx_img.setStyleSheet("background: #15171c; border: 1px solid #2f3542; "
+                                  "color: #666b75")
+        self.rx_img.setMinimumSize(200, 120)
+        pv.addWidget(self.rx_img, 1)
+        prow = QHBoxLayout()
+        self.rx_play = QPushButton("▶  Play")
+        self.rx_play.clicked.connect(self._play_row)
+        self.rx_open = QPushButton("Open")
+        self.rx_open.clicked.connect(lambda: self._open_row(self.table.currentRow()))
+        prow.addWidget(self.rx_play)
+        prow.addWidget(self.rx_open)
+        pv.addLayout(prow)
+        body.addWidget(pw)
+        body.setSizes([700, 260])
+        mv.addWidget(body)
+        self._preview_row(-1)
         plots.addWidget(msgs)
         plots.setSizes([350, 300, 220])
         rv.addWidget(plots, 1)
@@ -254,7 +292,7 @@ class RxTab(QWidget):
                                                f"fs <= {L.fmt_sps(lim.usb_max_continuous)} "
                                                "(USB 2.0 limit).", "fs",
                                       {"fs": lim.usb_max_continuous}))
-            frame_len = (len(fr.REFERENCE_BITS) + fr.MAX_BODY_BITS) * s.fs / p.bit_rate()
+            frame_len = (len(fr.REFERENCE_BITS) + fr.MAX_CODED_BITS) * s.fs / p.bit_rate()
             if s.buffer_size < 2048:
                 issues.append(L.Issue(L.WARNING, "Very small buffers increase USB overhead.",
                                       "buffer"))
@@ -391,6 +429,15 @@ class RxTab(QWidget):
             self.s_snr.setText("-" if np.isnan(st["snr"]) else f"{st['snr']:.1f} dB")
             self.s_frames.setText(f"{st['frames_ok']} / {st['crc_fail']} / {st['header_fail']}")
             self.s_sync.setText(f"{st['rho']:.2f}")
+            self.s_fec.setText(st["fec"])
+            self.s_fixed.setText(str(st["fec_fixed"]))
+        part = d.get("partial")
+        if part is not None:
+            what = "message" if part.kind == fr.KIND_TEXT else "file"
+            self.s_prog.setText(f"{what} #{part.msg_id}: {part.received}/{part.total} frames "
+                                f"({part.received / part.total:.0%})")
+        else:
+            self.s_prog.setText("-")
         view = d["view"]
         if view.get("kind") == "psk":
             s = view["symbols"]
@@ -417,18 +464,27 @@ class RxTab(QWidget):
             row = self._rows[key]
             self.table.item(row, 5).setText(str(msg.repeats))
             return
+        path, mtype = None, None
         if msg.kind == fr.KIND_FILE:
+            try:
+                dec = media.unpack(msg.data)
+            except Exception as exc:
+                dec = media.Decoded(media.MEDIA_FILE, "received.bin", msg.data,
+                                    f"undecodable container ({exc}), saved raw")
             os.makedirs(RECEIVED_DIR, exist_ok=True)
-            name = os.path.basename(msg.filename or "received.bin")
-            base, ext = os.path.splitext(name)
-            path = os.path.join(RECEIVED_DIR, name)
+            base, ext = os.path.splitext(os.path.basename(dec.name))
+            path = os.path.join(RECEIVED_DIR, base + ext)
             i = 1
             while os.path.exists(path):
                 path = os.path.join(RECEIVED_DIR, f"{base}_{i}{ext}")
                 i += 1
             with open(path, "wb") as fh:
-                fh.write(msg.data)
-            content, typ = f"File saved: {path}", "File"
+                fh.write(dec.data)
+            mtype = dec.media_type
+            typ = media.MEDIA_NAMES[mtype]
+            content = f"{os.path.basename(path)} ({dec.description})"
+            if dec.text is not None:
+                content += ": " + dec.text[:200].replace("\n", " ")
         else:
             content, typ = msg.text, "Text"
         st = self.worker.receiver.stats if self.worker and self.worker.receiver else None
@@ -438,14 +494,61 @@ class RxTab(QWidget):
         for col, val in enumerate([time.strftime("%H:%M:%S"), typ, str(msg.msg_id), content,
                                    str(len(msg.data)), str(msg.repeats), q]):
             item = QTableWidgetItem(val)
-            item.setToolTip(val)
+            item.setToolTip(val if path is None else f"{path}\n(double-click to open)")
+            item.setData(Qt.UserRole, (path, mtype))
             self.table.setItem(row, col, item)
         self._rows[key] = row
         self.table.scrollToBottom()
+        if mtype in (media.MEDIA_IMAGE, media.MEDIA_AUDIO):
+            self.table.setCurrentCell(row, 0)
+
+    # ------------------------------------------------------- received files
+    def _row_file(self, row: int) -> tuple[str | None, int | None]:
+        item = self.table.item(row, 0) if row >= 0 else None
+        return item.data(Qt.UserRole) if item is not None else (None, None)
+
+    def _preview_row(self, row: int) -> None:
+        path, mtype = self._row_file(row)
+        self.rx_open.setEnabled(bool(path))
+        self.rx_play.setEnabled(mtype == media.MEDIA_AUDIO)
+        if mtype == media.MEDIA_IMAGE and path:
+            pm = QPixmap(path)
+            if not pm.isNull():
+                box = self.rx_img.size()
+                if pm.width() > box.width() or pm.height() > box.height():
+                    pm = pm.scaled(box, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                self.rx_img.setPixmap(pm)
+                return
+        self.rx_img.setPixmap(QPixmap())
+        self.rx_img.setText("Audio file: press Play" if mtype == media.MEDIA_AUDIO
+                            else "Received images\nare shown here")
+
+    def _open_row(self, row: int) -> None:
+        path, _ = self._row_file(row)
+        if path and os.path.exists(path):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def _play_row(self) -> None:
+        path, mtype = self._row_file(self.table.currentRow())
+        if mtype != media.MEDIA_AUDIO or not path:
+            return
+        try:
+            from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+        except ImportError:
+            self._open_row(self.table.currentRow())
+            return
+        if self._player is None:
+            self._audio_out = QAudioOutput(self)
+            self._player = QMediaPlayer(self)
+            self._player.setAudioOutput(self._audio_out)
+        self._player.stop()
+        self._player.setSource(QUrl.fromLocalFile(path))
+        self._player.play()
 
     def _clear_messages(self) -> None:
         self.table.setRowCount(0)
         self._rows.clear()
+        self._preview_row(-1)
 
     def shutdown(self) -> None:
         self.stop()

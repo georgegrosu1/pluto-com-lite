@@ -15,11 +15,11 @@ run.bat --sim      # built-in simulator, no hardware needed
 
 The screenshots below were taken with the built-in simulator (`run.bat --sim`).
 
-**Transmit:** a QPSK packet stream with a preview of its spectrum and waveform, and the live checks.
+**Transmit:** an image scaled down and re-encoded as JPEG (with a preview of what the receiver will get), protected with Golay FEC and sent with QPSK.
 
 ![Transmit tab](docs/screenshots/transmit.png)
 
-**Receive:** the same packets decoded, with signal meters, live spectrum, constellation and the message list.
+**Receive:** the same image rebuilt from the packets, with signal meters, FEC statistics, live spectrum, constellation and the message list.
 
 ![Receive tab](docs/screenshots/receive.png)
 
@@ -35,10 +35,41 @@ The screenshots below were taken with the built-in simulator (`run.bat --sim`).
 
 | Tab | What it does |
 |---|---|
-| **Transmit** | Carrier, sample rate, RF filter, attenuation, digital peak level. Signals: **data packets** (text or a file, 2-FSK / GFSK / BPSK / QPSK), CW tone, two-tone, band-limited noise, chirp. Mode: repeat forever (cyclic buffer) or send once (streamed). Shows a preview of the waveform's spectrum and time trace, the occupied bandwidth, PAPR and a rough output power. |
-| **Receive** | Live spectrum, time trace, constellation (PSK) or FM-discriminator trace (FSK), level meter with ADC-clip indicator, AGC gain, RSSI, USB throughput, carrier offset, SNR, frame counters. Decoded messages are listed; received files go to `received/`. Can record IQ (`.cf32`). |
+| **Transmit** | Carrier, sample rate, RF filter, attenuation, digital peak level. Signals: **data packets** (a typed message, a text file, an image, a sound file or any file, see [Sending files](#sending-files)), CW tone, two-tone, band-limited noise, chirp. Mode: repeat forever (cyclic buffer) or send once (streamed). Shows a preview of the encoded file (image, playable audio), the waveform's spectrum and time trace, the payload size and airtime, the occupied bandwidth, PAPR and a rough output power. |
+| **Receive** | Live spectrum, time trace, constellation (PSK/QAM) or FM-discriminator trace (FSK), level meter with ADC-clip indicator, AGC gain, RSSI, USB throughput, carrier offset, SNR, frame counters, FEC in use and bits it corrected, progress of a file being received. Text, images (with a preview) and audio (with a Play button) are rebuilt and saved to `received/`; double-click a row to open the file. Can record IQ (`.cf32`). |
 | **Spectrum analyzer** | Start/stop or centre/span, presets. Spans wider than the instantaneous bandwidth are swept and stitched automatically. Settings: FFT size → RBW, window, averaging, live / average / max-hold traces, peak marker, auto scale. **2D** view: trace + waterfall. **3D** view: OpenGL surface (frequency × time × power). |
 | **Device** | Model, firmware and limits read from the device, temperature, TX state, **loopback** (digital TX→RX for zero-emission testing), XO correction, a summary of the theory. |
+
+## Sending files
+
+Every transmission goes through four configurable stages, set in the Transmit tab:
+
+| Stage | Options |
+|---|---|
+| **1. Payload** | Typed message, or a file. The type comes from the extension (or is chosen by hand): text (`.txt`, `.md`, `.csv`, `.json`, ...), image (`.jpg`, `.png`, `.bmp`, `.gif`, `.webp`, `.tif`, ...), sound (`.wav`, `.flac`, `.ogg`, `.mp3`, `.aiff`, ...) or any other file. |
+| **2. Source encoding** | **Text:** UTF-8, optional zlib. **Image:** scaled to a maximum size, colour or grayscale, JPEG / WebP (quality 1-100) or PNG (lossless). **Sound:** mono, resampled to 8-44.1 kHz, cut to a maximum duration, normalized, then IMA ADPCM 4-bit, mu-law 8-bit, PCM 8-bit or PCM 16-bit. **Other files:** raw bytes, optional zlib. |
+| **3. Channel coding** | FEC: none, Repetition 3 (rate 1/3, soft combining), Hamming (7,4) (fixes 1 bit in 7) or Golay (24,12) (fixes 3 bits in 24), with an optional block interleaver against error bursts. |
+| **4. Modulation** | 2-FSK, GFSK, BPSK, QPSK, 8PSK or 16QAM, with symbol rate, roll-off, modulation index and BT. |
+
+The file is wrapped in a small container (type, codec, name, sizes), so the receiver rebuilds
+it without any settings of its own: images are saved as JPEG / WebP / PNG and sound as a
+16-bit WAV file. The frame header carries the FEC choice and is always Golay-protected, so
+the receiver only needs to match the modulation and symbol rate (use **Copy carrier / rate /
+modulation from TX tab**). Files up to about 15 MB can be fragmented (65535 frames of 240
+bytes), but the generated waveform is limited to 16.8 M samples, so in practice the source
+encoding settings decide how much fits.
+
+Frame on air:
+
+```
+| lead-in | preamble | sync 0x1ACFFC1D | header 8 B, Golay (24,12) | payload + CRC-32, selected FEC |
+             BPSK for PSK/QAM            '------------- PN9 whitened, interleaved -------------'
+```
+
+Measured in the simulator channel (QPSK at 125 kBd, 1.5 dB SNR over 1 MHz): 12 of 25 frames
+without FEC, 23-25 of 25 with any of the codes. In the GUI, a 1280x800 PNG test card (97 kB)
+became a 4.6 kB JPEG and went through in 20 frames, a 4 s WAV (345 kB) became 15.7 kB of IMA
+ADPCM, and a text file arrived byte-identical.
 
 ## Built-in checks
 
@@ -48,8 +79,10 @@ The screenshots below were taken with the built-in simulator (`run.bat --sim`).
 | Tone offset \|f\| < fs/2, inside the RF filter, < 0.4·fs | Nyquist for complex sampling; filter roll-off |
 | RF bandwidth ≤ fs, and ≥ occupied bandwidth | The analog filter is the anti-alias / reconstruction filter |
 | fs/Rs must be an integer ≥ 2 (≥ 4 recommended) | Pulse shaping and timing |
-| Occupied BW = Rs(1+β) (PSK) or Rs(1+h) (FSK, Carson) ≤ 0.8·fs | Aliasing and the half-band filter roll-off |
-| FSK: deviation + max offset < fs/2; PSK: max offset < fs/2M | Discriminator / M-th-power estimator range |
+| Occupied BW = Rs(1+β) (PSK/QAM) or Rs(1+h) (FSK, Carson) ≤ 0.8·fs | Aliasing and the half-band filter roll-off |
+| FSK: deviation + max offset < fs/2; PSK/QAM: max offset < fs/2M (M = 2, 4, 8) | Discriminator / M-th-power estimator range |
+| 8PSK / 16QAM: SNR note (~14 / ~17 dB) | Denser constellations need more SNR; use FEC on weak links |
+| Waveform ≤ 16.8 M samples | Memory; encode the file smaller or use fewer samples per symbol |
 | RX and TX must use the same sample rate while both run | The AD936x has one baseband clock |
 | Digital peak ≤ 0 dBFS (PAPR shown); RX clip indicator | DAC / ADC clipping |
 | Cyclic tones adjusted to an integer number of cycles | No phase jump (spurs) where the buffer wraps |
@@ -74,9 +107,11 @@ left the TX DMA stuck ("Resource busy") and needed a Pluto reboot.
 .venv\Scripts\python -m pytest tests -q
 ```
 
-The tests cover the modem (all modulations through a channel with frequency offset, noise and
-random buffer splits; noise-only false alarms), the theory checks, sweep planning, power
-normalization and coherent tones. Tested on the Pluto: all modulations in cyclic and send-once modes
+The tests cover the modem (all six modulations and all four FEC codes through a channel with
+frequency offset, noise and random buffer splits; FEC gain at low SNR; noise-only false
+alarms), the FEC codes (Golay minimum distance, error-correction capacity, header CRC), the
+media codecs (image formats, audio codecs with SNR limits, text, raw files, long names), the
+theory checks, sweep planning, power normalization and coherent tones. Tested on the Pluto: all modulations in cyclic and send-once modes
 through **digital loopback** with no checksum failures at 100 % USB throughput; sweep freshness after
 retune; full 70 MHz – 6 GHz sweep.
 
@@ -96,9 +131,13 @@ pluto_com_lite/
   iio_loader.py      finds libiio.dll (shims ctypes.find_library)
   device.py          PlutoRadio (pyadi-iio) and SimulatedRadio, same API
   limits.py          hardware limits + the theory checks (Issue objects with fixes)
+  media.py           source encoding: text, images (Qt), audio codecs, file container
   workers.py         QThreads: RX stream/demod, spectrum sweep, streamed TX
-  dsp/framing.py     preamble/sync, PN9 whitening, CRC32, fragmentation/reassembly
-  dsp/modem.py       2-FSK/GFSK/BPSK/QPSK modulator + streaming burst receiver
+  dsp/fec.py         repetition, Hamming (7,4), Golay (24,12), interleaver
+  dsp/framing.py     preamble/sync, FEC-coded header and body, PN9 whitening, CRC,
+                     fragmentation/reassembly
+  dsp/modem.py       2-FSK/GFSK/BPSK/QPSK/8PSK/16QAM modulator + streaming burst receiver
+                     with soft-decision demapping
   dsp/spectrum.py    windows/ENBW/RBW, Welch PSD, sweep plan, peak decimation
   dsp/signals.py     tones (coherent), noise, chirp
   ui/                main window and tabs

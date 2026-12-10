@@ -282,12 +282,17 @@ def validate_modem(modulation: str, symbol_rate: float, fs: float, rf_bw: float,
                                      "become long and processing slow. Consider a lower fs.",
                             "symbol_rate"))
 
-    if modulation in ("BPSK", "QPSK"):
+    if modulation in ("BPSK", "QPSK", "8PSK", "16QAM"):
         if not 0.1 <= rolloff <= 1.0:
             issues.append(Issue(ERROR, "RRC roll-off must be within 0.1 - 1.0.", "rolloff",
                                 {"rolloff": 0.35}))
         occ = symbol_rate * (1 + rolloff)
-        m = 2 if modulation == "BPSK" else 4
+        m = {"BPSK": 2, "QPSK": 4, "8PSK": 8, "16QAM": 4}[modulation]
+        if modulation in ("8PSK", "16QAM"):
+            need = {"8PSK": 14, "16QAM": 17}[modulation]
+            issues.append(Issue(INFO, f"{modulation} packs more bits per symbol but needs about "
+                                      f"{need} dB SNR for a usable bit error rate (QPSK: ~10 dB); "
+                                      "combine it with FEC on weak links.", "modulation"))
         if max_cfo * m >= fs / 2:
             issues.append(Issue(ERROR, f"Max frequency offset {fmt_hz(max_cfo)}: the {m}th-power "
                                        f"carrier estimator only covers +/-{fmt_hz(fs / (2 * m))} "

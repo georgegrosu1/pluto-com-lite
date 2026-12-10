@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QProgressBar,
                                QPushButton, QVBoxLayout, QWidget)
 
-from ..dsp.modem import MODULATIONS, ModemParams
+from ..dsp.modem import LINEAR, MODULATIONS, ModemParams
 from ..limits import ERROR, INFO, WARNING, Issue, fmt_hz
 
 LEVEL_COLORS = {ERROR: "#ff6b6b", WARNING: "#ffc145", INFO: "#7fb7ff"}
@@ -108,8 +108,10 @@ class ModemParamsWidget(QGroupBox):
         form = QFormLayout(self)
         self.mod = QComboBox()
         self.mod.addItems(MODULATIONS)
-        self.mod.setToolTip("2-FSK/GFSK: non-coherent, robust to frequency offset.\n"
-                            "BPSK/QPSK: coherent, RRC pulse shaping, more spectrally efficient.")
+        self.mod.setToolTip("2-FSK/GFSK: non-coherent, 1 bit/symbol, robust to frequency offset.\n"
+                            "BPSK/QPSK/8PSK/16QAM: coherent, RRC pulse shaping, 1/2/3/4 bits per "
+                            "symbol.\nMore bits per symbol = more throughput in the same "
+                            "bandwidth, but a higher SNR is needed.")
         self.rate = spin(0.1, 10000, 50, 3, 5, "kBd", "Symbol rate. fs / Rs must be an integer.")
         self.rolloff = spin(0.05, 1.0, 0.35, 2, 0.05, "", "Root-raised-cosine roll-off (beta)")
         self.h = spin(0.1, 5.0, 1.0, 2, 0.1, "", "FSK modulation index h = 2*deviation/Rs")
@@ -135,7 +137,7 @@ class ModemParamsWidget(QGroupBox):
         self._update_visibility()
 
     def _update_visibility(self) -> None:
-        psk = self.mod.currentText() in ("BPSK", "QPSK")
+        psk = self.mod.currentText() in LINEAR
         self._form.setRowVisible(self.rolloff, psk)
         self._form.setRowVisible(self.h, not psk)
         self._form.setRowVisible(self.bt, self.mod.currentText() == "GFSK")

@@ -155,7 +155,9 @@ class RxWorker(_Worker):
                     "stats": None if st is None else {
                         "frames_ok": st.frames_ok, "crc_fail": st.crc_fail,
                         "header_fail": st.header_fail, "cfo": st.cfo_hz, "snr": st.snr_db,
-                        "rho": st.rho_max},
+                        "rho": st.rho_max, "fec": st.fec_name,
+                        "fec_fixed": st.fec_corrected},
+                    "partial": next(iter(self.assembler.progress()), None),
                     "view": dict(st.view) if st else {},
                     "recording": self._rec_samples if self._rec_file else None,
                 })
