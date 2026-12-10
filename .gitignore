@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local environments (see README: venv + conda-forge libiio)
+.venv/
+.libiio/
+
+# Runtime output
+received/
+*.cf32
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db

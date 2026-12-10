@@ -1,0 +1,10 @@
+numpy>=1.26
+scipy>=1.11
+PySide6>=6.5
+pyqtgraph>=0.13
+PyOpenGL>=3.1
+pyadi-iio>=0.0.18
+# libiio 0.2x Python bindings; the matching C library (libiio.dll) comes from
+# conda-forge:  conda create -p .libiio -c conda-forge libiio=0.25
+pylibiio==0.25
+pytest
