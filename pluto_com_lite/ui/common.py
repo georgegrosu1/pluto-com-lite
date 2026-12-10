@@ -55,7 +55,7 @@ class IssuesView(QGroupBox):
 
     applyFixes = Signal(dict)
 
-    def __init__(self, title: str = "Checks (sampling & transmission theory)"):
+    def __init__(self, title: str = "Checks (sampling && transmission theory)"):
         super().__init__(title)
         lay = QVBoxLayout(self)
         self.list = QListWidget()

@@ -9,6 +9,28 @@ run.bat            # connects to the first Pluto found (USB)
 run.bat --sim      # built-in simulator, no hardware needed
 ```
 
+![Spectrum analyzer, 3D view of the 2.4 GHz ISM band](docs/screenshots/spectrum_3d.png)
+
+## Screenshots
+
+The screenshots below were taken with the built-in simulator (`run.bat --sim`).
+
+**Transmit:** a QPSK packet stream with a preview of its spectrum and waveform, and the live checks.
+
+![Transmit tab](docs/screenshots/transmit.png)
+
+**Receive:** the same packets decoded, with signal meters, live spectrum, constellation and the message list.
+
+![Receive tab](docs/screenshots/receive.png)
+
+**Spectrum analyzer, 2D view:** a stitched sweep of the FM broadcast band, shown as a trace with a waterfall below it.
+
+![Spectrum analyzer, 2D view](docs/screenshots/spectrum_2d.png)
+
+**Device:** limits read from the hardware, status, loopback, XO correction and a summary of the theory.
+
+![Device tab](docs/screenshots/device.png)
+
 ## Tabs
 
 | Tab | What it does |
@@ -35,7 +57,7 @@ run.bat --sim      # built-in simulator, no hardware needed
 | Sweeps: manual gain recommended; stale DMA blocks are flushed after every retune | Comparable levels between sweep segments |
 | Notes below 600 MHz and outside the AD9363 datasheet range | Mixer harmonic responses; no preselector |
 
-## Setup (already done on this PC)
+## Setup
 
 ```
 C:\ProgramData\miniconda3\python.exe -m venv .venv
