@@ -32,10 +32,18 @@ from scipy import signal
 
 from . import framing as fr
 
-MODULATIONS = ("2FSK", "GFSK", "BPSK", "QPSK", "8PSK", "16QAM")
-LINEAR = ("BPSK", "QPSK", "8PSK", "16QAM")
-BITS_PER_SYMBOL = {"2FSK": 1, "GFSK": 1, "BPSK": 1, "QPSK": 2, "8PSK": 3, "16QAM": 4}
-CARRIER_POWER = {"BPSK": 2, "QPSK": 4, "8PSK": 8, "16QAM": 4}   # M of the M-th power estimator
+MODULATIONS = ("2FSK", "GFSK", "BPSK", "QPSK", "8PSK", "16QAM", "64QAM", "256QAM", "OFDM")
+LINEAR = ("BPSK", "QPSK", "8PSK", "16QAM", "64QAM", "256QAM")
+QAM = ("16QAM", "64QAM", "256QAM")
+BITS_PER_SYMBOL = {"2FSK": 1, "GFSK": 1, "BPSK": 1, "QPSK": 2, "8PSK": 3, "16QAM": 4,
+                   "64QAM": 6, "256QAM": 8}
+CARRIER_POWER = {"BPSK": 2, "QPSK": 4, "8PSK": 8, "16QAM": 4, "64QAM": 4,
+                 "256QAM": 4}                                    # M of the M-th power estimator
+# rough SNR (dB) for a bit error rate of ~1e-4 without FEC
+REQUIRED_SNR_DB = {"BPSK": 9, "QPSK": 12, "8PSK": 17, "16QAM": 19, "64QAM": 25, "256QAM": 31}
+OFDM_SUBCARRIER_MODS = ("BPSK", "QPSK", "16QAM", "64QAM", "256QAM")
+OFDM_FFT_SIZES = (64, 128, 256, 512, 1024, 2048)
+OFDM_CP_FRACTIONS = (1 / 4, 1 / 8, 1 / 16, 1 / 32)
 _FFT_WORKERS = max(1, min(4, (os.cpu_count() or 2) // 2))
 
 
@@ -48,15 +56,42 @@ class ModemParams:
     bt: float = 0.5                # Gaussian BT (GFSK)
     max_cfo: float = 20e3          # RX acquisition range, Hz
     threshold: float = 0.6         # normalized sync correlation threshold
+    # OFDM (subcarrier spacing = fs / ofdm_nfft)
+    ofdm_nfft: int = 64            # FFT size
+    ofdm_cp: float = 0.25          # cyclic prefix, fraction of the FFT size
+    ofdm_used: int = 48            # used subcarriers (data + pilots), DC excluded
+    ofdm_pilot_spacing: int = 8    # one pilot every N used subcarriers
+    ofdm_mod: str = "QPSK"         # subcarrier modulation
 
     @property
     def is_psk(self) -> bool:
-        """Linear (coherent, RRC-shaped) modulation: PSK or QAM."""
+        """Linear (coherent, RRC-shaped) single-carrier modulation: PSK or QAM."""
         return self.modulation in LINEAR
 
     @property
+    def is_ofdm(self) -> bool:
+        return self.modulation == "OFDM"
+
+    @property
     def bits_per_symbol(self) -> int:
-        return BITS_PER_SYMBOL[self.modulation]
+        """Bits per symbol (per subcarrier for OFDM)."""
+        return BITS_PER_SYMBOL[self.ofdm_mod if self.is_ofdm else self.modulation]
+
+    @property
+    def ofdm_cp_len(self) -> int:
+        return max(1, int(round(self.ofdm_nfft * self.ofdm_cp)))
+
+    @property
+    def ofdm_pilots(self) -> int:
+        sp = max(1, self.ofdm_pilot_spacing)
+        return sum(1 for i in range(self.ofdm_used) if i % sp == sp // 2)
+
+    @property
+    def ofdm_data(self) -> int:
+        return self.ofdm_used - self.ofdm_pilots
+
+    def ofdm_spacing(self, fs: float) -> float:
+        return fs / self.ofdm_nfft
 
     @property
     def deviation(self) -> float:
@@ -65,13 +100,26 @@ class ModemParams:
     def sps(self, fs: float) -> int:
         return max(2, int(round(fs / self.symbol_rate)))
 
-    def occupied_bw(self) -> float:
+    def occupied_bw(self, fs: float | None = None) -> float:
+        """Two-sided occupied bandwidth (OFDM needs ``fs``)."""
+        if self.is_ofdm:
+            return (self.ofdm_used + 1) * self.ofdm_spacing(self._fs(fs))
         if self.is_psk:
             return self.symbol_rate * (1 + self.rolloff)
         return self.symbol_rate * (1 + self.mod_index)       # Carson's rule
 
-    def bit_rate(self) -> float:
+    def bit_rate(self, fs: float | None = None) -> float:
+        """Raw (coded) bit rate on air while a frame is sent."""
+        if self.is_ofdm:
+            fs = self._fs(fs)
+            return self.ofdm_data * self.bits_per_symbol * fs / (self.ofdm_nfft + self.ofdm_cp_len)
         return self.symbol_rate * self.bits_per_symbol
+
+    @staticmethod
+    def _fs(fs: float | None) -> float:
+        if fs is None:
+            raise ValueError("OFDM rates depend on the sample rate: pass fs")
+        return fs
 
 
 # --------------------------------------------------------------------------- #
@@ -126,11 +174,17 @@ def constellation(modulation: str) -> tuple[np.ndarray, np.ndarray]:
         gray = k ^ (k >> 1)                       # neighbours differ in one bit
         pts = np.empty(8, np.complex128)
         pts[gray] = np.exp(2j * np.pi * k / 8)
-    elif modulation == "16QAM":
-        level = {(0, 0): -3, (0, 1): -1, (1, 1): 1, (1, 0): 3}   # Gray per axis
-        i = np.array([level[(a, b)] for a, b in labels[:, :2]])
-        q = np.array([level[(a, b)] for a, b in labels[:, 2:]])
-        pts = (i + 1j * q) / np.sqrt(10)
+    elif modulation in QAM:
+        # square QAM, Gray-coded per axis: first half of the bits -> I, second -> Q
+        h = bps // 2
+        n_lvl = 1 << h
+        k = np.arange(n_lvl)
+        amp = np.empty(n_lvl)
+        amp[k ^ (k >> 1)] = 2 * k - (n_lvl - 1)          # Gray label -> amplitude
+        w = 1 << np.arange(h - 1, -1, -1)
+        i = amp[labels[:, :h] @ w]
+        q = amp[labels[:, h:] @ w]
+        pts = (i + 1j * q) / np.sqrt(2 * (n_lvl ** 2 - 1) / 3)
     else:
         raise ValueError(modulation)
     return np.asarray(pts, np.complex128), labels
@@ -144,6 +198,48 @@ def soft_demap(r: np.ndarray, points: np.ndarray, labels: np.ndarray) -> np.ndar
         one = labels[:, b] == 1
         out[:, b] = d[:, ~one].min(axis=1) - d[:, one].min(axis=1)
     return out.ravel()
+
+
+class Demapper:
+    """Hard decisions and max-log soft bits for one constellation.
+
+    Square QAM is separable: an I bit only depends on the real part, so its LLR
+    uses the sqrt(M) amplitude levels of one axis instead of all M points
+    (identical result, 16x less work for 256QAM)."""
+
+    def __init__(self, modulation: str):
+        self.points, self.labels = constellation(modulation)
+        self.bps = self.labels.shape[1]
+        self.qam = modulation in QAM
+        if self.qam:
+            h = self.bps // 2
+            n_lvl = 1 << h
+            k = np.arange(n_lvl)
+            self.h, self.n_lvl = h, n_lvl
+            self.scale = np.sqrt(2 * (n_lvl ** 2 - 1) / 3)
+            self.levels = (2 * k - (n_lvl - 1)) / self.scale           # by position
+            gray = k ^ (k >> 1)
+            self.lvl_one = (((gray[:, None] >> np.arange(h - 1, -1, -1)) & 1) == 1)
+
+    def nearest(self, r: np.ndarray) -> np.ndarray:
+        if self.qam:
+            def axis(v):
+                i = np.clip(np.round((v * self.scale + (self.n_lvl - 1)) / 2), 0, self.n_lvl - 1)
+                return self.levels[i.astype(np.int64)]
+            return axis(r.real) + 1j * axis(r.imag)
+        return self.points[np.argmin(np.abs(r[:, None] - self.points[None, :]), axis=1)]
+
+    def soft(self, r: np.ndarray) -> np.ndarray:
+        """LLR per bit (> 0 = bit 1), shape (len(r) * bps,) in transmission order."""
+        if not self.qam:
+            return soft_demap(r, self.points, self.labels)
+        out = np.empty((len(r), self.bps))
+        for half, v in ((0, r.real), (1, r.imag)):
+            d = (v[:, None] - self.levels[None, :]) ** 2
+            for b in range(self.h):
+                one = self.lvl_one[:, b]
+                out[:, half * self.h + b] = d[:, ~one].min(axis=1) - d[:, one].min(axis=1)
+        return out.ravel()
 
 
 # --------------------------------------------------------------------------- #
@@ -266,7 +362,7 @@ class PacketReceiver:
             self.rrc = rrc_taps(self.sps, params.rolloff)
             self.mf_delay = (len(self.rrc) - 1) // 2
             self.M = CARRIER_POWER[params.modulation]
-            self.points, self.labels = constellation(params.modulation)
+            self.demap = Demapper(params.modulation)
             cutoff = params.occupied_bw() / 2 + params.max_cfo
         else:
             ref = 2.0 * self.ref_bits - 1.0
@@ -457,30 +553,53 @@ class PacketReceiver:
     def _dd_demod(self, s: np.ndarray):
         """Residual phase tracking + decisions.
 
-        Returns (soft bits, corrected symbols, hard decisions). Vectorized
-        non-data-aided tracker: per block of PHASE_BLOCK symbols the M-th power
-        removes the modulation (BPSK s^2 = 1, QPSK and 16QAM -s^4 > 0,
-        8PSK s^8 = 1), the block phases are unwrapped (continuity from the
-        preamble-corrected start) and interpolated across symbols. Equivalent to
-        a slow PLL, ~50x faster than a per-symbol Python loop."""
+        Returns (soft bits, corrected symbols, hard decisions).
+
+        * PSK: vectorized non-data-aided tracker. Per block of PHASE_BLOCK
+          symbols the M-th power removes the modulation (BPSK s^2 = 1,
+          QPSK -s^4 = 1, 8PSK s^8 = 1); the block phases are unwrapped
+          (continuity from the preamble-corrected start) and interpolated across
+          symbols. Equivalent to a slow PLL, ~50x faster than a per-symbol loop.
+        * QAM: the 4th power has too much self-noise for dense constellations,
+          so a decision-directed tracker is used instead: starting from the
+          preamble phase, each block is rotated by the prediction, sliced to the
+          nearest points and the phase error against the decisions is fed back
+          (first-order loop + frequency integrator). A decision-directed gain
+          estimate then fixes the amplitude scale (inner/outer rings)."""
         mod = self.p.modulation
-        m = self.M
         n = len(s)
         b = self.PHASE_BLOCK
         nb = max(1, int(np.ceil(n / b)))
-        pad = np.zeros(nb * b, dtype=np.complex128)
-        pad[:n] = s
-        blocks = pad.reshape(nb, b)
-        v = blocks ** m
-        if mod in ("QPSK", "16QAM"):
-            v = -v
-        v = v.sum(axis=1)
-        ph = np.unwrap(np.concatenate([[0.0], np.angle(v)]))[1:] / m
-        centers = (np.arange(nb) + 0.5) * b
+        centers = np.minimum((np.arange(nb) + 0.5) * b, n - 0.5)
+        if mod in QAM:
+            ph = np.empty(nb)
+            phase = freq = 0.0
+            for i in range(nb):
+                seg = s[i * b:(i + 1) * b]
+                pred = phase + freq
+                r = seg * np.exp(-1j * pred)
+                err = float(np.angle(np.vdot(self.demap.nearest(r), r)))
+                phase = pred + err
+                freq += 0.25 * err
+                ph[i] = phase
+        else:
+            m = self.M
+            pad = np.zeros(nb * b, dtype=np.complex128)
+            pad[:n] = s
+            v = pad.reshape(nb, b) ** m
+            if mod == "QPSK":
+                v = -v
+            ph = np.unwrap(np.concatenate([[0.0], np.angle(v.sum(axis=1))]))[1:] / m
         phase = np.interp(np.arange(n), centers, ph) if nb > 1 else np.full(n, ph[0])
         r = s * np.exp(-1j * phase)
-        dec = self.points[np.argmin(np.abs(r[:, None] - self.points[None, :]), axis=1)]
-        return soft_demap(r, self.points, self.labels), r, dec
+        if mod in QAM:
+            for _ in range(2):                     # decision-directed gain
+                dec = self.demap.nearest(r)
+                g = float(np.real(np.vdot(dec, r))) / max(float(np.vdot(dec, dec).real), 1e-12)
+                if g > 0:
+                    r = r / g
+        dec = self.demap.nearest(r)
+        return self.demap.soft(r), r, dec
 
     # ---------------------------------------------------------------- common
     def _finish(self, res, hdr, cfo, snr, rho, p, n_sym) -> DecodedFrame:
@@ -496,3 +615,20 @@ class PacketReceiver:
         st.fec_corrected += corrected
         st.fec_name = fr.F.FEC_NAMES.get(hdr.fec, "?") + (" + interleaver" if hdr.interleave else "")
         return DecodedFrame(hdr, payload, True, cfo, snr, float(rho), self._abs0 + p, corrected)
+
+
+# --------------------------------------------------------------------------- #
+# Factories (single carrier or OFDM)
+# --------------------------------------------------------------------------- #
+def make_modulator(params: ModemParams, fs: float):
+    if params.is_ofdm:
+        from .ofdm import OfdmModulator
+        return OfdmModulator(params, fs)
+    return Modulator(params, fs)
+
+
+def make_receiver(params: ModemParams, fs: float):
+    if params.is_ofdm:
+        from .ofdm import OfdmReceiver
+        return OfdmReceiver(params, fs)
+    return PacketReceiver(params, fs)

@@ -12,7 +12,7 @@ from PySide6.QtCore import QThread, Signal
 from .device import DeviceError, RadioBase
 from .dsp import framing as fr
 from .dsp import spectrum as sp
-from .dsp.modem import ModemParams, PacketReceiver
+from .dsp.modem import ModemParams, PacketReceiver, make_receiver
 
 
 @dataclass
@@ -95,7 +95,7 @@ class RxWorker(_Worker):
             self.error.emit(f"RX configuration failed: {exc}")
             return False
         self.settings = s
-        self.receiver = PacketReceiver(modem, s.fs) if modem else None
+        self.receiver = make_receiver(modem, s.fs) if modem else None
         self._t0, self._n = time.perf_counter(), 0
         return True
 

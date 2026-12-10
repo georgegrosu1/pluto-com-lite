@@ -23,7 +23,7 @@ from ..dsp import fec as FEC
 from ..dsp import framing as fr
 from ..dsp import signals as sig
 from ..dsp import spectrum as sp
-from ..dsp.modem import Modulator
+from ..dsp.modem import make_modulator
 from ..workers import TxStreamWorker
 from .common import (IssuesView, ModemParamsWidget, debounce, labeled_check, set_range_keep,
                      spin, stat_label)
@@ -504,18 +504,17 @@ class TxTab(QWidget):
             if kind == "Data packets":
                 p = self.modem.params()
                 self.modem.show_derived(fs)
-                sps_err = abs(fs / p.symbol_rate - round(fs / p.symbol_rate)) > 1e-6
                 code = FEC.FEC_BY_NAME[self.fec.currentText()]
                 inter = self.interleave.isChecked() and code != FEC.FEC_NONE
-                net = p.bit_rate() * FEC.rate(code)
+                net = p.bit_rate(fs) * FEC.rate(code)
                 self.fec_info.setText(f"code rate {FEC.rate(code):.3g}: "
-                                      f"{L.fmt_hz(p.bit_rate())[:-2]}b/s on air -> "
+                                      f"{L.fmt_hz(p.bit_rate(fs))[:-2]}b/s on air -> "
                                       f"{L.fmt_hz(net)[:-2]}b/s of data")
                 self.i_link.setText("-")
-                if not sps_err and fs / p.symbol_rate >= 2:
+                if self.modem.rate_ok(fs):
                     k, data = self._payload()
                     frames = fr.fragment(k, data, random.randrange(256), code, inter)
-                    mod = Modulator(p, fs)
+                    mod = make_modulator(p, fs)
                     gap = self.gap.value() * 1e-3
                     n = mod.transmission_samples(frames, gap)
                     if n > MAX_WAVEFORM_SAMPLES:
@@ -537,7 +536,7 @@ class TxTab(QWidget):
                                         f"{secs:.2f} s per pass "
                                         f"(≈ {len(data) * 8 / secs / 1e3:.1f} kb/s net)")
                     self.waveform = sig.Waveform(
-                        iq, p.occupied_bw(), f"{p.modulation} + {self.fec.currentText()}")
+                        iq, p.occupied_bw(fs), f"{self._mod_name(p)} + {self.fec.currentText()}")
             elif kind == "CW tone":
                 self.waveform = sig.tones([self.tone_f.value() * 1e3], fs)
             elif kind == "Two-tone":
@@ -551,7 +550,7 @@ class TxTab(QWidget):
             issues.append(L.Issue(L.ERROR, str(exc), "payload"))
 
         occ = self.waveform.occupied_bw if self.waveform else (
-            self.modem.params().occupied_bw() if kind == "Data packets" else 0)
+            self.modem.params().occupied_bw(fs) if kind == "Data packets" else 0)
         if self.bw_auto.isChecked():
             lim = self.app.limits
             auto = min(max(occ * 1.25, lim.tx_bw_min), lim.tx_bw_max, max(fs, lim.tx_bw_min))
@@ -571,9 +570,7 @@ class TxTab(QWidget):
                                          self.app.rx_running_fs(), "TX")
         kind = self.kind.currentText()
         if kind == "Data packets":
-            p = self.modem.params()
-            issues += L.validate_modem(p.modulation, p.symbol_rate, fs, bw, p.rolloff,
-                                       p.mod_index, 0.0, "TX")
+            issues += self.modem.validate(fs, bw, "TX")
             once = self.mode.currentIndex() == 1
             if once and fs > lim.usb_max_continuous:
                 issues.append(L.Issue(L.ERROR, "Streamed (send once) TX needs a continuous USB "
@@ -651,12 +648,11 @@ class TxTab(QWidget):
             self.att.setValue(fixes["att"])
         if "level" in fixes:
             self.level.setValue(fixes["level"])
-        if "symbol_rate" in fixes:
-            self.modem.rate.setValue(fixes["symbol_rate"] / 1e3)
-        if "rolloff" in fixes:
-            self.modem.rolloff.setValue(fixes["rolloff"])
-        if "mod_index" in fixes:
-            self.modem.h.setValue(fixes["mod_index"])
+        self.modem.apply_fixes(fixes)
+
+    @staticmethod
+    def _mod_name(p) -> str:
+        return f"OFDM-{p.ofdm_nfft} {p.ofdm_mod}" if p.is_ofdm else p.modulation
 
     # ---------------------------------------------------------------- run
     def start(self) -> None:

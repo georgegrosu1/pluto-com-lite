@@ -111,3 +111,25 @@ def test_power_normalization():
     x = np.exp(2j * np.pi * 0.1 * np.arange(n)).astype(np.complex64)   # full-scale tone
     p = sp.power_spectrum_db(x, 4096, "Flat-top")
     assert abs(p.max()) < 0.1                                             # reads 0 dBFS
+
+
+def test_ofdm_checks():
+    ok = L.validate_ofdm(64, 0.25, 48, 8, "QPSK", 1e6, 1e6, 20e3, "RX")
+    assert not L.has_errors(ok)
+    # carrier offset beyond the +/-2 subcarrier range of the training symbol
+    iss = L.validate_ofdm(1024, 0.25, 800, 8, "QPSK", 1e6, 1e6, 20e3, "RX")
+    err = [i for i in iss if i.level == L.ERROR and i.field == "max_cfo"]
+    assert err and err[0].fix["max_cfo"] < 2 * 1e6 / 1024
+    # odd / too many used subcarriers, too few pilots, wider than fs
+    assert L.has_errors(L.validate_ofdm(64, 0.25, 63, 8, "QPSK", 1e6, 1e6, 0, "TX"))
+    assert any(i.field == "ofdm_pilot_spacing" and i.level == L.ERROR
+               for i in L.validate_ofdm(64, 0.25, 16, 64, "QPSK", 1e6, 1e6, 0, "TX"))
+    assert any(i.field == "bw" for i in L.validate_ofdm(64, 0.25, 48, 8, "QPSK", 1e6, 0.5e6, 0,
+                                                        "TX"))
+
+
+def test_high_order_qam_needs_oversampling():
+    iss = L.validate_modem("256QAM", 250e3, 1e6, 1e6, 0.35, 1, 1e3, "TX")     # 4 sps
+    assert any(i.level == L.WARNING and i.field == "symbol_rate" for i in iss)
+    assert not any(i.field == "symbol_rate" and i.level == L.WARNING
+                   for i in L.validate_modem("256QAM", 50e3, 1e6, 1e6, 0.35, 1, 1e3, "TX"))

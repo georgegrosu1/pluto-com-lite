@@ -22,6 +22,11 @@ Theory recap used by the checks
   sample rate when both are active.
 * The 12-bit DAC/ADC clip at full scale: the digital peak must stay below
   0 dBFS (mind the PAPR of the waveform).
+* OFDM splits the band into N subcarriers spaced fs/N. The cyclic prefix must
+  outlast the channel's delay spread (echoes), the carrier offset must stay
+  within the training symbol's estimation range, the occupied bandwidth
+  (used + 1) fs/N must fit the filters, and the pilots must be dense enough
+  to track the phase.
 """
 
 from __future__ import annotations
@@ -257,6 +262,73 @@ def validate_digital_level(peak_dbfs: float, papr_db: float) -> list[Issue]:
     return issues
 
 
+LINEAR_MODS = ("BPSK", "QPSK", "8PSK", "16QAM", "64QAM", "256QAM")
+CARRIER_M = {"BPSK": 2, "QPSK": 4, "8PSK": 8, "16QAM": 4, "64QAM": 4, "256QAM": 4}
+REQUIRED_SNR_DB = {"BPSK": 9, "QPSK": 12, "8PSK": 17, "16QAM": 19, "64QAM": 25, "256QAM": 31}
+
+
+def _snr_note(modulation: str) -> list[Issue]:
+    if REQUIRED_SNR_DB.get(modulation, 0) <= REQUIRED_SNR_DB["QPSK"]:
+        return []
+    return [Issue(INFO, f"{modulation} packs more bits per symbol but needs about "
+                        f"{REQUIRED_SNR_DB[modulation]} dB SNR for a bit error rate of 1e-4 "
+                        f"(QPSK: ~{REQUIRED_SNR_DB['QPSK']} dB); combine it with FEC on weak "
+                        "links.", "modulation")]
+
+
+def validate_ofdm(nfft: int, cp_fraction: float, used: int, pilot_spacing: int,
+                  sub_mod: str, fs: float, rf_bw: float, max_cfo: float,
+                  direction: str) -> list[Issue]:
+    issues: list[Issue] = []
+    df = fs / nfft
+    cp = max(1, int(round(nfft * cp_fraction)))
+    if used % 2 or used < 8 or used > nfft - 2:
+        fix = int(min(max(8, used), nfft - 2)) // 2 * 2
+        issues.append(Issue(ERROR, f"Used subcarriers must be even and within 8 - {nfft - 2} "
+                                   f"for a {nfft}-point FFT.", "ofdm_used", {"ofdm_used": fix}))
+        return issues
+    sp = max(1, pilot_spacing)
+    pilots = sum(1 for i in range(used) if i % sp == sp // 2)
+    data = used - pilots
+    if pilots < 2:
+        issues.append(Issue(ERROR, f"Only {pilots} pilot(s): at least 2 are needed to track the "
+                                   "phase (common error and slope across subcarriers).",
+                            "ofdm_pilot_spacing", {"ofdm_pilot_spacing": max(2, used // 4)}))
+    elif sp > 16:
+        issues.append(Issue(WARNING, f"One pilot every {sp} subcarriers: phase tracking gets "
+                                     "noisy; 4-12 is typical.", "ofdm_pilot_spacing",
+                            {"ofdm_pilot_spacing": 8}))
+    if data < 4:
+        issues.append(Issue(ERROR, "Fewer than 4 data subcarriers.", "ofdm_pilot_spacing"))
+    occ = (used + 1) * df
+    issues += validate_occupied_bw(occ, fs, rf_bw, direction, "OFDM signal")
+    cp_s = cp / fs
+    if cp < 4:
+        issues.append(Issue(WARNING, f"Cyclic prefix of {cp} samples ({cp_s * 1e6:.2f} us) "
+                                     "barely covers the AD936x filter impulse response; echoes "
+                                     "will cause inter-symbol interference.", "ofdm_cp"))
+    else:
+        issues.append(Issue(INFO, f"OFDM: {used} subcarriers spaced {fmt_hz(df)} "
+                                  f"({data} data, {pilots} pilots), symbol "
+                                  f"{(nfft + cp) / fs * 1e6:.1f} us; the cyclic prefix absorbs "
+                                  f"echoes up to {cp_s * 1e6:.2f} us (~{cp_s * 3e8:.0f} m path "
+                                  "difference).", "ofdm"))
+    if direction.upper() == "RX" and max_cfo >= 1.8 * df:
+        issues.append(Issue(ERROR, f"Max frequency offset {fmt_hz(max_cfo)}: the OFDM training "
+                                   f"symbol only resolves +/-{fmt_hz(2 * df)} (2 subcarrier "
+                                   "spacings). Lower the offset range, use a smaller FFT or a "
+                                   "higher sample rate.", "max_cfo", {"max_cfo": 1.5 * df}))
+    if df < 2e3:
+        issues.append(Issue(WARNING, f"Subcarrier spacing {fmt_hz(df)} is narrow: LO phase noise "
+                                     "and residual frequency offset cause inter-carrier "
+                                     "interference. Prefer >= 2 kHz.", "ofdm_nfft"))
+    issues += _snr_note(sub_mod)
+    issues.append(Issue(INFO, "OFDM has a high peak-to-average ratio (~10 dB): for the same "
+                              "digital peak the average power is lower than single carrier.",
+                        "level"))
+    return issues
+
+
 def validate_modem(modulation: str, symbol_rate: float, fs: float, rf_bw: float,
                    rolloff: float, mod_index: float, max_cfo: float,
                    direction: str) -> list[Issue]:
@@ -282,17 +354,19 @@ def validate_modem(modulation: str, symbol_rate: float, fs: float, rf_bw: float,
                                      "become long and processing slow. Consider a lower fs.",
                             "symbol_rate"))
 
-    if modulation in ("BPSK", "QPSK", "8PSK", "16QAM"):
+    if modulation in LINEAR_MODS:
         if not 0.1 <= rolloff <= 1.0:
             issues.append(Issue(ERROR, "RRC roll-off must be within 0.1 - 1.0.", "rolloff",
                                 {"rolloff": 0.35}))
         occ = symbol_rate * (1 + rolloff)
-        m = {"BPSK": 2, "QPSK": 4, "8PSK": 8, "16QAM": 4}[modulation]
-        if modulation in ("8PSK", "16QAM"):
-            need = {"8PSK": 14, "16QAM": 17}[modulation]
-            issues.append(Issue(INFO, f"{modulation} packs more bits per symbol but needs about "
-                                      f"{need} dB SNR for a usable bit error rate (QPSK: ~10 dB); "
-                                      "combine it with FEC on weak links.", "modulation"))
+        m = CARRIER_M[modulation]
+        issues += _snr_note(modulation)
+        if modulation in ("64QAM", "256QAM") and 2 <= sps < 8:
+            issues.append(Issue(WARNING, f"{modulation} with {sps:.0f} samples/symbol: symbol "
+                                         "timing is only resolved to one sample (up to 1/"
+                                         f"{2 * sps:.0f} symbol off), and the resulting ISI "
+                                         "limits the SNR. Use >= 8 samples/symbol.",
+                                "symbol_rate", {"symbol_rate": fs / 8}))
         if max_cfo * m >= fs / 2:
             issues.append(Issue(ERROR, f"Max frequency offset {fmt_hz(max_cfo)}: the {m}th-power "
                                        f"carrier estimator only covers +/-{fmt_hz(fs / (2 * m))} "

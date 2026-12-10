@@ -285,14 +285,13 @@ class RxTab(QWidget):
         if self.demod_on.isChecked():
             p = self.modem.params()
             self.modem.show_derived(s.fs)
-            issues += L.validate_modem(p.modulation, p.symbol_rate, s.fs, s.bw, p.rolloff,
-                                       p.mod_index, p.max_cfo, "RX")
+            issues += self.modem.validate(s.fs, s.bw, "RX")
             if s.fs > lim.usb_max_continuous:
                 issues.append(L.Issue(L.ERROR, "Packet decoding needs a gap-free stream: keep "
                                                f"fs <= {L.fmt_sps(lim.usb_max_continuous)} "
                                                "(USB 2.0 limit).", "fs",
                                       {"fs": lim.usb_max_continuous}))
-            frame_len = (len(fr.REFERENCE_BITS) + fr.MAX_CODED_BITS) * s.fs / p.bit_rate()
+            frame_len = (len(fr.REFERENCE_BITS) + fr.MAX_CODED_BITS) * s.fs / p.bit_rate(s.fs)
             if s.buffer_size < 2048:
                 issues.append(L.Issue(L.WARNING, "Very small buffers increase USB overhead.",
                                       "buffer"))
@@ -326,11 +325,7 @@ class RxTab(QWidget):
             self.gain.setValue(fixes["gain"])
         if "gain_mode" in fixes:
             self.gain_mode.setCurrentText(fixes["gain_mode"])
-        for key, w, scale in (("symbol_rate", self.modem.rate, 1e-3),
-                              ("rolloff", self.modem.rolloff, 1), ("mod_index", self.modem.h, 1),
-                              ("max_cfo", self.modem.max_cfo, 1e-3)):
-            if key in fixes:
-                w.setValue(fixes[key] * scale)
+        self.modem.apply_fixes(fixes)
 
     def copy_from_tx(self) -> None:
         t = self.app.tx_tab.tx_settings()
@@ -345,7 +340,7 @@ class RxTab(QWidget):
     def _update_region(self) -> None:
         s = self.settings()
         if self.demod_on.isChecked():
-            occ = self.modem.params().occupied_bw()
+            occ = self.modem.params().occupied_bw(s.fs)
             self.sig_region.setRegion((s.lo - occ / 2, s.lo + occ / 2))
             self.sig_region.show()
         else:

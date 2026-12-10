@@ -7,10 +7,12 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox,
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QProgressBar,
-                               QPushButton, QVBoxLayout, QWidget)
+                               QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
-from ..dsp.modem import LINEAR, MODULATIONS, ModemParams
-from ..limits import ERROR, INFO, WARNING, Issue, fmt_hz
+from ..dsp.modem import (LINEAR, MODULATIONS, OFDM_CP_FRACTIONS, OFDM_FFT_SIZES,
+                         OFDM_SUBCARRIER_MODS, ModemParams)
+from ..limits import (ERROR, INFO, WARNING, Issue, fmt_hz, validate_modem,
+                      validate_ofdm)
 
 LEVEL_COLORS = {ERROR: "#ff6b6b", WARNING: "#ffc145", INFO: "#7fb7ff"}
 LEVEL_ICONS = {ERROR: "✖", WARNING: "⚠", INFO: "ℹ"}
@@ -109,18 +111,48 @@ class ModemParamsWidget(QGroupBox):
         self.mod = QComboBox()
         self.mod.addItems(MODULATIONS)
         self.mod.setToolTip("2-FSK/GFSK: non-coherent, 1 bit/symbol, robust to frequency offset.\n"
-                            "BPSK/QPSK/8PSK/16QAM: coherent, RRC pulse shaping, 1/2/3/4 bits per "
-                            "symbol.\nMore bits per symbol = more throughput in the same "
-                            "bandwidth, but a higher SNR is needed.")
+                            "BPSK/QPSK/8PSK: coherent PSK, 1/2/3 bits per symbol.\n"
+                            "16/64/256QAM: 4/6/8 bits per symbol, need a clean, strong signal.\n"
+                            "OFDM: many narrow subcarriers with a cyclic prefix; tolerates "
+                            "echoes (multipath).\nMore bits per symbol = more throughput in the "
+                            "same bandwidth, but a higher SNR is needed.")
         self.rate = spin(0.1, 10000, 50, 3, 5, "kBd", "Symbol rate. fs / Rs must be an integer.")
         self.rolloff = spin(0.05, 1.0, 0.35, 2, 0.05, "", "Root-raised-cosine roll-off (beta)")
         self.h = spin(0.1, 5.0, 1.0, 2, 0.1, "", "FSK modulation index h = 2*deviation/Rs")
         self.bt = spin(0.2, 1.0, 0.5, 2, 0.1, "", "Gaussian filter bandwidth-time product")
+        # OFDM
+        self.nfft = QComboBox()
+        self.nfft.addItems([str(n) for n in OFDM_FFT_SIZES])
+        self.nfft.setToolTip("FFT size N: subcarrier spacing = fs / N")
+        self.cp = QComboBox()
+        self.cp.addItems([f"1/{round(1 / c)}" for c in OFDM_CP_FRACTIONS])
+        self.cp.setToolTip("Cyclic prefix length as a fraction of N: must outlast the echoes "
+                           "(delay spread) of the channel")
+        self.used = QSpinBox()
+        self.used.setRange(8, 62)
+        self.used.setSingleStep(2)
+        self.used.setValue(48)
+        self.used.setToolTip("Used subcarriers (data + pilots), the DC subcarrier stays empty.\n"
+                             "Occupied bandwidth = (used + 1) x fs / N")
+        self.pilot_sp = QSpinBox()
+        self.pilot_sp.setRange(2, 64)
+        self.pilot_sp.setValue(8)
+        self.pilot_sp.setToolTip("One pilot every N used subcarriers (phase tracking)")
+        self.sub_mod = QComboBox()
+        self.sub_mod.addItems(OFDM_SUBCARRIER_MODS)
+        self.sub_mod.setCurrentText("QPSK")
+        self.sub_mod.setToolTip("Modulation of every data subcarrier (the header always uses "
+                                "BPSK)")
         form.addRow("Modulation", self.mod)
         form.addRow("Symbol rate", self.rate)
         form.addRow("RRC roll-off β", self.rolloff)
         form.addRow("Mod. index h", self.h)
         form.addRow("Gaussian BT", self.bt)
+        form.addRow("FFT size", self.nfft)
+        form.addRow("Cyclic prefix", self.cp)
+        form.addRow("Used subcarriers", self.used)
+        form.addRow("Pilot every", self.pilot_sp)
+        form.addRow("Subcarrier mod.", self.sub_mod)
         self.max_cfo = spin(0, 500, 20, 1, 1, "kHz", "Largest carrier offset to acquire")
         self.thr = spin(0.3, 0.95, 0.6, 2, 0.05, "", "Normalized sync correlation threshold")
         if rx:
@@ -130,17 +162,36 @@ class ModemParamsWidget(QGroupBox):
         self.derived.setWordWrap(True)
         self.derived.setStyleSheet("color: #9aa3b2")
         form.addRow(self.derived)
-        for w in (self.rate, self.rolloff, self.h, self.bt, self.max_cfo, self.thr):
+        for w in (self.rate, self.rolloff, self.h, self.bt, self.max_cfo, self.thr, self.used,
+                  self.pilot_sp):
             w.valueChanged.connect(self._changed)
-        self.mod.currentTextChanged.connect(self._changed)
+        for w in (self.mod, self.cp, self.sub_mod):
+            w.currentTextChanged.connect(self._changed)
+        self.nfft.currentTextChanged.connect(self._nfft_changed)
         self._form = form
         self._update_visibility()
 
+    def _nfft_changed(self) -> None:
+        """Keep the same fraction of the band in use when N changes."""
+        n = int(self.nfft.currentText())
+        old_max = self.used.maximum() + 2
+        frac = self.used.value() / old_max
+        self.used.blockSignals(True)
+        self.used.setRange(8, n - 2)
+        self.used.setValue(max(8, int(round(frac * n / 2)) * 2))
+        self.used.blockSignals(False)
+        self._changed()
+
     def _update_visibility(self) -> None:
-        psk = self.mod.currentText() in LINEAR
+        mod = self.mod.currentText()
+        ofdm = mod == "OFDM"
+        psk = mod in LINEAR
+        self._form.setRowVisible(self.rate, not ofdm)
         self._form.setRowVisible(self.rolloff, psk)
-        self._form.setRowVisible(self.h, not psk)
-        self._form.setRowVisible(self.bt, self.mod.currentText() == "GFSK")
+        self._form.setRowVisible(self.h, not psk and not ofdm)
+        self._form.setRowVisible(self.bt, mod == "GFSK")
+        for w in (self.nfft, self.cp, self.used, self.pilot_sp, self.sub_mod):
+            self._form.setRowVisible(w, ofdm)
 
     def _changed(self) -> None:
         self._update_visibility()
@@ -150,10 +201,14 @@ class ModemParamsWidget(QGroupBox):
         return ModemParams(modulation=self.mod.currentText(), symbol_rate=self.rate.value() * 1e3,
                            rolloff=self.rolloff.value(), mod_index=self.h.value(),
                            bt=self.bt.value(), max_cfo=self.max_cfo.value() * 1e3,
-                           threshold=self.thr.value())
+                           threshold=self.thr.value(), ofdm_nfft=int(self.nfft.currentText()),
+                           ofdm_cp=OFDM_CP_FRACTIONS[self.cp.currentIndex()],
+                           ofdm_used=self.used.value(), ofdm_pilot_spacing=self.pilot_sp.value(),
+                           ofdm_mod=self.sub_mod.currentText())
 
     def set_params(self, p: ModemParams) -> None:
-        widgets = (self.mod, self.rate, self.rolloff, self.h, self.bt)
+        widgets = (self.mod, self.rate, self.rolloff, self.h, self.bt, self.nfft, self.cp,
+                   self.used, self.pilot_sp, self.sub_mod)
         for w in widgets:
             w.blockSignals(True)
         self.mod.setCurrentText(p.modulation)
@@ -161,12 +216,55 @@ class ModemParamsWidget(QGroupBox):
         self.rolloff.setValue(p.rolloff)
         self.h.setValue(p.mod_index)
         self.bt.setValue(p.bt)
+        self.nfft.setCurrentText(str(p.ofdm_nfft))
+        self.used.setRange(8, p.ofdm_nfft - 2)
+        self.used.setValue(p.ofdm_used)
+        cps = [abs(c - p.ofdm_cp) for c in OFDM_CP_FRACTIONS]
+        self.cp.setCurrentIndex(cps.index(min(cps)))
+        self.pilot_sp.setValue(p.ofdm_pilot_spacing)
+        self.sub_mod.setCurrentText(p.ofdm_mod)
         for w in widgets:
             w.blockSignals(False)
         self._changed()
 
+    def validate(self, fs: float, rf_bw: float, direction: str) -> list[Issue]:
+        """Theory checks for the current settings (single carrier or OFDM)."""
+        p = self.params()
+        cfo = p.max_cfo if direction.upper() == "RX" else 0.0
+        if p.is_ofdm:
+            return validate_ofdm(p.ofdm_nfft, p.ofdm_cp, p.ofdm_used, p.ofdm_pilot_spacing,
+                                 p.ofdm_mod, fs, rf_bw, cfo, direction)
+        return validate_modem(p.modulation, p.symbol_rate, fs, rf_bw, p.rolloff, p.mod_index,
+                              cfo, direction)
+
+    def apply_fixes(self, fixes: dict) -> None:
+        for key, w, scale in (("symbol_rate", self.rate, 1e-3), ("rolloff", self.rolloff, 1),
+                              ("mod_index", self.h, 1), ("max_cfo", self.max_cfo, 1e-3),
+                              ("ofdm_used", self.used, 1),
+                              ("ofdm_pilot_spacing", self.pilot_sp, 1)):
+            if key in fixes:
+                w.setValue(type(w.value())(fixes[key] * scale))
+
+    def rate_ok(self, fs: float) -> bool:
+        """Can a waveform be generated (integer sps >= 2 for single carrier)?"""
+        p = self.params()
+        if p.is_ofdm:
+            return 8 <= p.ofdm_used <= p.ofdm_nfft - 2 and p.ofdm_used % 2 == 0 and p.ofdm_data > 0
+        sps = fs / p.symbol_rate
+        return abs(sps - round(sps)) <= 1e-6 and sps >= 2
+
     def show_derived(self, fs: float) -> None:
         p = self.params()
+        if p.is_ofdm:
+            df = p.ofdm_spacing(fs)
+            t_sym = (p.ofdm_nfft + p.ofdm_cp_len) / fs
+            self.derived.setText(
+                f"spacing {fmt_hz(df)}, symbol {t_sym * 1e6:.1f} us "
+                f"(CP {p.ofdm_cp_len / fs * 1e6:.1f} us)\n"
+                f"{p.ofdm_data} data + {p.ofdm_pilots} pilot subcarriers, "
+                f"bit rate = {fmt_hz(p.bit_rate(fs))[:-2]}b/s\n"
+                f"occupied BW ≈ {fmt_hz(p.occupied_bw(fs))}")
+            return
         sps = fs / p.symbol_rate
         self.derived.setText(f"sps = fs/Rs = {sps:.3f}   bit rate = {fmt_hz(p.bit_rate())[:-2]}b/s"
                              f"\noccupied BW ≈ {fmt_hz(p.occupied_bw())}"

@@ -138,6 +138,13 @@ def body_coded_bits(hdr: Header) -> int:
     return F.coded_len(hdr.fec, (hdr.length + CRC_BYTES) * 8)
 
 
+def header_coded_bits(header: Header) -> np.ndarray:
+    """The first HEADER_CODED_BITS of :func:`coded_bits` (they do not depend on the
+    payload): once a header is decoded, its symbols are known reference symbols."""
+    hbits = _code(HEADER_FEC, bytes_to_bits(header.pack()), True)
+    return hbits ^ _WHITEN_BITS[:HEADER_CODED_BITS]
+
+
 def coded_bits(header: Header, payload: bytes) -> np.ndarray:
     """Header + body after FEC, interleaving and whitening."""
     crc = zlib.crc32(header.fields() + payload).to_bytes(4, "big")
