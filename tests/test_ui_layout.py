@@ -187,3 +187,40 @@ def test_checks_box_is_one_line_until_something_is_wrong(qt_app):
     assert v.is_expanded()
     v.hide()
     v.deleteLater()
+
+
+def test_spectrum_advanced_settings_are_folded_away(qt_app, monkeypatch, sim_window):
+    win = sim_window
+    win.resize(1300, 900)
+    win.show()
+    sa = win.spectrum_tab
+    win.tabs.setCurrentWidget(sa)
+    qt_app.processEvents()
+    hidden = (sa.window, sa.averages, sa.usable, sa.dc, sa.cmap, sa.history)
+    visible = (sa.start_f, sa.stop_f, sa.nfft, sa.rbw_lbl, sa.gain, sa.run_btn)
+    assert not sa.acq_more.isChecked() and not sa.disp_more.isChecked()
+    assert not any(w.isVisible() for w in hidden)
+    assert all(w.isVisible() for w in visible)
+
+    sa.window.setCurrentText("Flat-top")                # the summary follows the hidden values
+    sa.averages.setValue(16)
+    sa.dc.setChecked(False)
+    sa.cmap.setCurrentText("viridis")
+    qt_app.processEvents()
+    assert "Flat-top, 16 avg" in sa.acq_more.text() and "DC spike kept" in sa.acq_more.text()
+    assert "viridis" in sa.disp_more.text()
+
+    sa.acq_more.click()
+    sa.disp_more.click()
+    qt_app.processEvents()
+    assert all(w.isVisible() for w in hidden)
+    assert sa.acq_more.text() == "Advanced"             # no summary while the rows show
+
+    win.save_settings()                                 # open state is remembered
+    win2 = _new_window(monkeypatch)
+    try:
+        assert win2.spectrum_tab.acq_more.isChecked() and win2.spectrum_tab.disp_more.isChecked()
+        assert win2.spectrum_tab.window.currentText() == "Flat-top"
+    finally:
+        dispose_window(win2)
+    win.hide()

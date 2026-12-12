@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                                QFrame, QGroupBox, QHBoxLayout, QLabel, QLayout, QLineEdit,
-                               QProgressBar, QPushButton, QSpinBox,
+                               QProgressBar, QPushButton, QSizePolicy, QSpinBox,
                                QToolButton, QVBoxLayout, QWidget)
 
 from ..dsp.modem import (LINEAR, MODULATIONS, OFDM_CP_FRACTIONS, OFDM_FFT_SIZES,
@@ -66,6 +66,57 @@ def with_actions(scroll: QWidget, *items) -> QWidget:
     v.addWidget(bar)
     col.action_bar = bar
     return col
+
+
+class AdvancedRows:
+    """Rows of a QFormLayout behind a "More" toggle, closed by default.
+
+    The rows stay in the same form, so their labels line up with the others. While closed,
+    the toggle shows a summary of the hidden values (`summary()` returns it)."""
+
+    def __init__(self, form: QFormLayout, summary=None, title: str = "More"):
+        self.form = form
+        self.title = title
+        self.summary = summary
+        self.toggle = QToolButton()
+        self.toggle.setCheckable(True)
+        self.toggle.setAutoRaise(True)
+        self.toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.toggle.setStyleSheet("QToolButton { color: #9aa3b2; border: none; "
+                                  "background: transparent; }")
+        self.toggle.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # long summaries
+        self.toggle.toggled.connect(self._show)
+        form.addRow(self.toggle)
+        self.rows: list = []
+        self._show(False)
+
+    def add(self, label, field=None) -> None:
+        if field is None:
+            self.form.addRow(label)
+            self.rows.append(label)
+        else:
+            self.form.addRow(label, field)
+            self.rows.append(field)
+        self.form.setRowVisible(self.rows[-1], self.toggle.isChecked())
+        w = self.rows[-1]
+        for sig in ("currentTextChanged", "valueChanged", "toggled"):
+            if hasattr(w, sig):                  # keep the summary in step with the value
+                getattr(w, sig).connect(lambda *_: self.refresh())
+                break
+
+    def refresh(self) -> None:
+        on = self.toggle.isChecked()
+        text = self.title
+        if not on and self.summary is not None:
+            text += f":  {self.summary()}"
+        self.toggle.setText(text)
+        self.toggle.setToolTip("Hide these settings" if on else f"Show these settings\n{text}")
+
+    def _show(self, on: bool) -> None:
+        self.toggle.setArrowType(Qt.DownArrow if on else Qt.RightArrow)
+        for w in self.rows:
+            self.form.setRowVisible(w, on)
+        self.refresh()
 
 
 def debounce(parent: QWidget, ms: int, slot) -> QTimer:

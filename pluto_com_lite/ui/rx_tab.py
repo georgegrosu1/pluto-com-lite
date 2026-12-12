@@ -151,6 +151,7 @@ class RxTab(QWidget):
         scroll.setWidgetResizable(True)
         scroll.setWidget(left)
         scroll.setMinimumWidth(420)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)   # fit the column width
 
         # status strip
         right = QWidget()

@@ -16,8 +16,8 @@ from .. import recording as R
 from ..dsp import spectrum as sp
 from ..workers import SpectrumSettings, SpectrumWorker
 from .channel_panel import ChannelStatus
-from .common import (FolderRow, IssuesView, debounce, labeled_check, max_size_spin,
-                     set_range_keep, spin, stat_label, with_actions)
+from .common import (AdvancedRows, FolderRow, IssuesView, debounce, labeled_check,
+                     max_size_spin, set_range_keep, spin, stat_label, with_actions)
 
 PRESETS = {
     "Custom": None,
@@ -53,10 +53,11 @@ def bin_to_grid(f: np.ndarray, p: np.ndarray, start: float, stop: float, n: int)
 
 
 class SpectrumTab(QWidget):
+    # Settings kept between sessions (ui/persist.py), in restore order.
     PERSIST = ("preset", "start_f", "stop_f", "mode_ss", "mode_cs", "fs_auto", "fs", "bw_auto",
                "bw", "nfft", "window", "averages", "usable", "gain_mode", "gain", "dc", "ref",
                "rng", "cmap", "history", "show_live", "show_avg", "show_max", "show_peak",
-               "avg_n", "rec_max", "out_dir")   # ui/persist.py, in restore order
+               "avg_n", "rec_max", "out_dir", "acq_more", "disp_more")
 
     def __init__(self, app):
         super().__init__()
@@ -153,13 +154,15 @@ class SpectrumTab(QWidget):
         af.addRow("Sample rate", r)
         af.addRow("RF bandwidth", bw_row)
         af.addRow("FFT size", self.nfft)
-        af.addRow("Window", self.window)
         af.addRow("RBW", self.rbw_lbl)
-        af.addRow("Averages", self.averages)
-        af.addRow("Usable fraction", self.usable)
         af.addRow("Gain control", self.gain_mode)
         af.addRow("Gain", self.gain)
-        af.addRow(self.dc)
+        self.acq_adv = AdvancedRows(af, self._acq_summary, "Advanced")
+        self.acq_adv.add("Window", self.window)
+        self.acq_adv.add("Averages", self.averages)
+        self.acq_adv.add("Usable fraction", self.usable)
+        self.acq_adv.add(self.dc)
+        self.acq_more = self.acq_adv.toggle
         lv.addWidget(ag)
 
         dg = QGroupBox("Display")
@@ -199,11 +202,13 @@ class SpectrumTab(QWidget):
         df.addRow("Reference level", self.ref)
         df.addRow("Range", self.rng)
         df.addRow(self.autoscale_btn)
-        df.addRow("Colormap", self.cmap)
-        df.addRow("History (sweeps)", self.history)
         df.addRow(tr)
         df.addRow("Average over (sweeps)", self.avg_n)
         df.addRow(reset)
+        self.disp_adv = AdvancedRows(df, self._disp_summary, "Waterfall")
+        self.disp_adv.add("Colormap", self.cmap)
+        self.disp_adv.add("History (sweeps)", self.history)
+        self.disp_more = self.disp_adv.toggle
         lv.addWidget(dg)
 
         self.issues_view = IssuesView()
@@ -251,6 +256,7 @@ class SpectrumTab(QWidget):
         scroll.setWidgetResizable(True)
         scroll.setWidget(left)
         scroll.setMinimumWidth(400)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)   # fit the column width
 
         # ---------------- 2D view
         self.view2d = pg.GraphicsLayoutWidget()
@@ -391,6 +397,14 @@ class SpectrumTab(QWidget):
         self.stop_btn.setEnabled(on)
         self.rec_btn.setEnabled(on or self.app.radio is not None)
         self.progress.setVisible(on and getattr(self, "_multi_step", False))
+
+    def _acq_summary(self) -> str:
+        text = (f"{self.window.currentText()}, {self.averages.value()} avg, "
+                f"{self.usable.value():.0%} of fs")
+        return text if self.dc.isChecked() else text + ", DC spike kept"
+
+    def _disp_summary(self) -> str:
+        return f"{self.cmap.currentText()}, {self.history.value()} sweeps"
 
     def is_running(self) -> bool:
         return self.worker is not None and self.worker.isRunning()
