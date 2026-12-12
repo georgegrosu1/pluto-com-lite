@@ -1,0 +1,53 @@
+[project]
+name = "pluto-com-lite"
+dynamic = ["version"]
+description = "ADALM-PLUTO transceiver and spectrum analyzer (PySide6 + pyqtgraph)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "georgegrosu1" }]
+keywords = ["sdr", "adalm-pluto", "spectrum-analyzer", "modem", "pyside6"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: Microsoft :: Windows",
+    "Topic :: Communications :: Ham Radio",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "PySide6>=6.5",
+    "pyqtgraph>=0.13",
+    "soundfile>=0.12",     # FLAC / OGG / MP3 input for the audio encoder (WAV works without it)
+    "PyOpenGL>=3.1",       # 3D spectrum view
+    "pyadi-iio>=0.0.18",
+    # libiio 0.2x Python bindings. The matching C library (libiio.dll) comes from
+    # conda-forge, installed by run.bat:  conda create -p .libiio -c conda-forge libiio=0.25
+    "pylibiio==0.25",
+]
+
+[project.scripts]
+pluto-com-lite = "pluto_com_lite.app:main"
+
+[project.urls]
+Repository = "https://github.com/georgegrosu1/pluto-com-lite"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "pluto_com_lite/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["pluto_com_lite"]
+
+[tool.hatch.build.targets.sdist]
+include = ["pluto_com_lite", "tests", "README.md", "LICENSE", "run.bat"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

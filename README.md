@@ -98,14 +98,27 @@ ADPCM, and a text file arrived byte-identical.
 
 ## Setup
 
+The project is managed with [uv](https://docs.astral.sh/uv/): dependencies are declared in
+`pyproject.toml` and pinned in `uv.lock`, and `.python-version` selects Python 3.12.
+
 Run `run.bat`. On the first start it:
 
-1. creates `.venv` with Python 3.10+ (the `py` launcher, `python` on the PATH, or
-   `C:\ProgramData\miniconda3\python.exe`) and installs `requirements.txt`;
-2. if conda is found, installs libiio into `.libiio` (`libiio.dll`, found by
+1. installs uv if it is missing (official installer, into `%USERPROFILE%\.local\bin`);
+2. runs `uv sync`: uv downloads Python 3.12 if needed and installs the locked packages into
+   `.venv`;
+3. if conda is found, installs libiio into `.libiio` (`libiio.dll`, found by
    `pluto_com_lite/iio_loader.py`). Without conda the app still runs, in simulator mode only.
    To add the hardware support later:
    `conda create -p .libiio -c conda-forge libiio=0.25`.
+
+After that `run.bat` starts the app with `uv run pluto-com-lite`, which also brings `.venv` back in
+line with `uv.lock` whenever the dependencies change. Without `run.bat`:
+
+```
+uv sync                          # create / update .venv
+uv run pluto-com-lite --sim      # start the app (same options as run.bat)
+uv add <package>                 # add a dependency (updates pyproject.toml and uv.lock)
+```
 
 Use the **libiio 0.25** stack. With the Pluto's older firmware daemon (iiod 0.18), libiio 1.0 over USB
 left the TX DMA stuck ("Resource busy") and needed a Pluto reboot.
@@ -113,7 +126,7 @@ left the TX DMA stuck ("Resource busy") and needed a Pluto reboot.
 ## Tests
 
 ```
-.venv\Scripts\python -m pytest tests -q
+uv run pytest
 ```
 
 The tests cover the modem (all six modulations and all four FEC codes through a channel with
@@ -136,9 +149,10 @@ retune; full 70 MHz – 6 GHz sweep.
 ## Layout
 
 ```
-run.bat              the single entry point: first-run setup, then starts the app
+run.bat              the single entry point: first-run setup (uv, libiio), then starts the app
+pyproject.toml       project metadata and dependencies; uv.lock pins them
 pluto_com_lite/
-  app.py             command line, Qt application (started by run.bat)
+  app.py             command line, Qt application (`pluto-com-lite` entry point)
   iio_loader.py      finds libiio.dll (shims ctypes.find_library)
   device.py          PlutoRadio (pyadi-iio) and SimulatedRadio, same API
   limits.py          hardware limits + the theory checks (Issue objects with fixes)
