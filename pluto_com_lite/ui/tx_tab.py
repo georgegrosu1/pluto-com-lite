@@ -673,7 +673,12 @@ class TxTab(QWidget):
     # ---------------------------------------------------------------- run
     def start(self) -> None:
         radio = self.app.radio
-        if radio is None or self.waveform is None:
+        if radio is None:
+            return
+        if self._regen.isActive() or self.waveform is None:
+            self._regen.stop()                   # a change is pending: never send a stale
+            self.regenerate()                    # waveform, build the current one now
+        if self.waveform is None:
             return
         if L.has_errors(self.validate()):
             return

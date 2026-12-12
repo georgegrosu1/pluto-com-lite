@@ -359,3 +359,69 @@ def test_receive_tab_follows_the_transmit_tab_in_simulator_mode(qt_app, sim_wind
     assert rx.lo.isEnabled() and rx.copy_btn.isVisible()
     win.radio.simulated = True
     win.hide()
+
+
+def test_keyboard_shortcuts(qt_app, sim_window):
+    import time
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    win = sim_window
+    win.show()
+    win.activateWindow()
+    tx, rx, sa = win.tx_tab, win.rx_tab, win.spectrum_tab
+    keys = {a.text().replace("&", ""): a.shortcut().toString()
+            for a in win.menuBar().actions()[1].menu().actions() if not a.isSeparator()}
+    assert keys == {"Start / stop": "F5", "Single sweep (Spectrum analyzer)": "F6",
+                    "Record raw IQ on / off": "Ctrl+R", "Stop transmitting": "Esc"}
+    assert "Shortcut: F5" in tx.start_btn.toolTip() and "Shortcut: Ctrl+R" in rx.rec_btn.toolTip()
+
+    win.tabs.setCurrentWidget(tx)
+    qt_app.processEvents()
+    QTest.keyClick(win, Qt.Key_F5)                      # a real key press reaches the action
+    assert win.radio.tx_active
+    win.tabs.setCurrentWidget(rx)
+    win.act_start_stop.trigger()                        # F5 in the Receive tab: RX on
+    assert rx.is_running() and win.radio.tx_active
+    win.act_record.trigger()                            # Ctrl+R: recording
+    assert rx.rec_btn.isChecked()
+    t0 = time.time()
+    while time.time() - t0 < 0.3:                       # record a few buffers
+        qt_app.processEvents()
+        time.sleep(0.02)
+    win.act_record.trigger()
+    assert not rx.rec_btn.isChecked()
+    win.act_stop_tx.trigger()                           # Esc from the Receive tab: TX off
+    assert not win.radio.tx_active and rx.is_running()
+    win.act_start_stop.trigger()                        # F5 again: RX off
+    t0 = time.time()
+    while rx.is_running() and time.time() - t0 < 5:
+        qt_app.processEvents()
+        time.sleep(0.02)
+    assert not rx.is_running()
+
+    win.tabs.setCurrentWidget(win.device_tab)           # no start/stop here: a hint only
+    win.act_start_stop.trigger()
+    assert "F5" in win.statusBar().currentMessage()
+    win.act_single.trigger()                            # F6: one sweep in the analyzer
+    assert win.tabs.currentWidget() is sa and sa.is_running()
+    t0 = time.time()
+    while sa.is_running() and time.time() - t0 < 10:
+        qt_app.processEvents()
+        time.sleep(0.02)
+    assert not sa.is_running()
+    win.hide()
+
+
+def test_tx_start_never_sends_a_stale_waveform(qt_app, sim_window):
+    from pluto_com_lite.dsp.modem import ModemParams
+    win = sim_window
+    tx = win.tx_tab
+    tx.modem.set_params(ModemParams("QPSK", 125e3))
+    tx.regenerate()
+    old = tx.waveform
+    tx.modem.set_params(ModemParams("BPSK", 250e3))     # Start pressed within the debounce
+    assert tx._regen.isActive()
+    tx.start()
+    assert win.radio.tx_active
+    assert tx.waveform is not old and "BPSK" in tx.waveform.description
+    tx.stop()

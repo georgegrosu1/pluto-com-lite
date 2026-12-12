@@ -113,6 +113,70 @@ class MainWindow(QMainWindow):
         act.setShortcut(QKeySequence("Ctrl+Q"))
         self.act_quit = act
 
+        r = self.menuBar().addMenu("&Run")
+        r.setToolTipsVisible(True)
+        self.act_start_stop = r.addAction("&Start / stop", self.start_stop_current)
+        self.act_start_stop.setShortcut(QKeySequence("F5"))
+        self.act_start_stop.setToolTip("Start or stop the current tab: TX, RX or the analyzer")
+        self.act_single = r.addAction("Single s&weep (Spectrum analyzer)", self.single_sweep)
+        self.act_single.setShortcut(QKeySequence("F6"))
+        self.act_record = r.addAction("&Record raw IQ on / off", self.record_current)
+        self.act_record.setShortcut(QKeySequence("Ctrl+R"))
+        self.act_record.setToolTip("In the Receive or Spectrum analyzer tab")
+        r.addSeparator()
+        self.act_stop_tx = r.addAction("Stop &transmitting", self.stop_tx)
+        self.act_stop_tx.setShortcut(QKeySequence("Esc"))
+        self.act_stop_tx.setToolTip("From any tab")
+        for btn, act in ((self.tx_tab.start_btn, self.act_start_stop),
+                         (self.tx_tab.stop_btn, self.act_stop_tx),
+                         (self.rx_tab.start_btn, self.act_start_stop),
+                         (self.rx_tab.stop_btn, self.act_start_stop),
+                         (self.rx_tab.rec_btn, self.act_record),
+                         (self.spectrum_tab.run_btn, self.act_start_stop),
+                         (self.spectrum_tab.stop_btn, self.act_start_stop),
+                         (self.spectrum_tab.single_btn, self.act_single),
+                         (self.spectrum_tab.rec_btn, self.act_record)):
+            key = act.shortcut().toString(QKeySequence.NativeText)
+            tip = btn.toolTip()
+            btn.setToolTip(f"{tip}\n\nShortcut: {key}" if tip else f"Shortcut: {key}")
+
+    def _run_buttons(self):
+        """(start, stop) buttons of the current tab, or None."""
+        tab = self.tabs.currentWidget()
+        start = getattr(tab, "start_btn", None) or getattr(tab, "run_btn", None)
+        stop = getattr(tab, "stop_btn", None)
+        return (start, stop) if start is not None and stop is not None else None
+
+    def start_stop_current(self) -> None:
+        btns = self._run_buttons()
+        if btns is None:
+            self.status("F5 starts / stops in the Transmit, Receive and Spectrum analyzer tabs.")
+            return
+        start, stop = btns
+        if stop.isEnabled():
+            stop.click()
+        elif start.isEnabled():
+            start.click()
+        else:
+            self.status("Cannot start: see the Checks box for what to fix.", error=True)
+
+    def single_sweep(self) -> None:
+        sa = self.spectrum_tab
+        self.tabs.setCurrentWidget(sa)
+        if sa.single_btn.isEnabled():
+            sa.single_btn.click()
+
+    def record_current(self) -> None:
+        btn = getattr(self.tabs.currentWidget(), "rec_btn", None)
+        if btn is None:
+            self.status("Ctrl+R records in the Receive and Spectrum analyzer tabs.")
+        elif btn.isEnabled():
+            btn.click()
+
+    def stop_tx(self) -> None:
+        if self.tx_tab.stop_btn.isEnabled():
+            self.tx_tab.stop_btn.click()
+
     def _decode_recording(self) -> None:
         if not self.rx_tab.is_decoding():
             self.tabs.setCurrentWidget(self.rx_tab)   # the results show in the Receive tab

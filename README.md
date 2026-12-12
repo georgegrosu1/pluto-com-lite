@@ -52,6 +52,20 @@ The screenshots below were taken in simulator mode (`run.bat --sim`).
 | **Spectrum analyzer** | Start/stop or centre/span, presets. Spans wider than the instantaneous bandwidth are swept and stitched automatically. Settings: FFT size → RBW, window, averaging, live / average / max-hold traces, peak marker, auto scale. The less used settings (window, averages, usable fraction, DC suppression; colormap and waterfall history) are folded under *Advanced* and *Waterfall*, with a summary of their values. **2D** view: trace + waterfall. **3D** view: OpenGL surface (frequency × time × power). **Records the raw IQ** of every capture (SigMF, one capture segment per sweep step). **Centre on TX carrier** gives a gap-free waterfall of the transmitted signal. Simulator mode: the same channel summary line. |
 | **Device** | Model, firmware and limits read from the device, temperature, TX state, **loopback** (digital TX→RX for zero-emission testing), XO correction, a summary of the theory. |
 
+### Keyboard shortcuts
+
+| Key | Action |
+|---|---|
+| **F5** | Start / stop in the current tab (TX, RX, analyzer *Run*) |
+| **F6** | Single sweep (Spectrum analyzer) |
+| **Ctrl+R** | Record raw IQ on / off (Receive, Spectrum analyzer) |
+| **Esc** | Stop transmitting, from any tab |
+| **Ctrl+O** | Decode a recording |
+| **Ctrl+Q** | Quit |
+
+They are also in the **Run** and **File** menus, and the buttons' tooltips name them. A shortcut
+only does what its button could: a start blocked by an error in the Checks box stays blocked.
+
 ## Sending files
 
 Every transmission goes through four configurable stages, set in the Transmit tab:
@@ -226,7 +240,7 @@ FSK / QAM / OFDM, decoded files, offline decoding of a recording, the RX and spe
 tabs recording from the simulator), the fading channel (Rayleigh / Rician statistics, Jakes
 autocorrelation J0, Doppler band limits, K factor, path-gain normalization, block-split invariance
 of every filter path, exact static two-ray response, the simulator applying fading and path loss,
-links through Rician flat fading and OFDM vs single carrier in ETU, the Channel tab and summary lines), the UI (action buttons always on screen, the Checks box opening and closing, the folded analyzer settings, one output folder for every tab, the File menu, the Receive tab following the Transmit tab, settings restored in the next session, bad or stale saved values ignored), the theory
+links through Rician flat fading and OFDM vs single carrier in ETU, the Channel tab and summary lines), the UI (action buttons always on screen, the Checks box opening and closing, the folded analyzer settings, one output folder for every tab, the File menu, the Receive tab following the Transmit tab, keyboard shortcuts, TX start never sending a stale waveform, settings restored in the next session, bad or stale saved values ignored), the theory
 checks, sweep planning, power normalization, coherent tones and the start-up rule (first Pluto found, else simulator mode, never an error dialog). Tested on the Pluto: all modulations in cyclic and send-once modes
 through **digital loopback** with no checksum failures at 100 % USB throughput; sweep freshness after
 retune; full 70 MHz – 6 GHz sweep; raw IQ + demodulated-frame recording through digital loopback
