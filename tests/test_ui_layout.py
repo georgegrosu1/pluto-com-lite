@@ -2,6 +2,8 @@
 
 import pytest
 
+from conftest import dispose_window
+
 
 def _visible_in_window(win, w) -> bool:
     """True if widget w is shown and lies fully inside the window's area."""
@@ -32,3 +34,112 @@ def test_action_buttons_are_pinned_outside_the_scroll_area(qt_app, sim_window, t
         assert not scroll.widget().isAncestorOf(btn), name
         assert _visible_in_window(win, btn), name
     win.hide()
+
+
+def _new_window(monkeypatch):
+    from pluto_com_lite.ui import main_window as mw
+    monkeypatch.setattr(mw, "scan_devices", lambda: [])
+    win = mw.MainWindow(initial_uri="sim:")
+    win._auto_connect("sim:")
+    return win
+
+
+def test_settings_are_restored_in_the_next_session(qt_app, monkeypatch, tmp_path, isolated_settings):
+    from pluto_com_lite.dsp.fading import ChannelConfig
+    from pluto_com_lite.dsp.modem import ModemParams
+    payload = tmp_path / "hello.txt"
+    payload.write_text("hello")
+    win = _new_window(monkeypatch)
+    tx, rx, sa = win.tx_tab, win.rx_tab, win.spectrum_tab
+    tx.lo.setValue(868.3)
+    tx.att.setValue(-30)
+    tx.src_file.setChecked(True)
+    tx.file_path.setText(str(payload))
+    tx.fec.setCurrentText("Golay (24,12)")
+    tx.modem.set_params(ModemParams("16QAM", 100e3, rolloff=0.25))
+    rx.lo.setValue(868.3)
+    rx.gain.setValue(55)
+    rx.save_demod.setChecked(True)
+    rx.out_dir.edit.setText(str(tmp_path / "rx_out"))
+    sa.preset.setCurrentText("Custom")
+    sa.start_f.setValue(860)
+    sa.stop_f.setValue(870)
+    sa.cmap.setCurrentText("viridis")
+    win.channel.set(ChannelConfig(fading="rician", selective=False, k_factor=6, doppler_hz=7))
+    win.tabs.setCurrentWidget(win.channel_tab)
+    win.save_settings()
+    dispose_window(win)
+    assert isolated_settings.exists()
+
+    win = _new_window(monkeypatch)
+    tx, rx, sa = win.tx_tab, win.rx_tab, win.spectrum_tab
+    assert tx.lo.value() == pytest.approx(868.3)
+    assert tx.att.value() == pytest.approx(-30)
+    assert tx.src_file.isChecked() and tx.file_path.text() == str(payload)
+    assert tx.fec.currentText() == "Golay (24,12)"
+    p = tx.modem.params()
+    assert (p.modulation, p.symbol_rate, p.rolloff) == ("16QAM", 100e3, 0.25)
+    assert rx.lo.value() == pytest.approx(868.3) and rx.gain.value() == pytest.approx(55)
+    assert rx.save_demod.isChecked()
+    assert rx.out_dir.path() == str(tmp_path / "rx_out")
+    assert (sa.start_f.value(), sa.stop_f.value()) == (860, 870)
+    assert sa.cmap.currentText() == "viridis"
+    cfg = win.channel.cfg
+    assert (cfg.fading, cfg.selective, cfg.k_factor, cfg.doppler_hz) == ("rician", False, 6, 7)
+    assert win.radio.channel == cfg                     # applied to the simulator too
+    assert win.tabs.currentWidget() is win.channel_tab
+    dispose_window(win)
+
+
+def test_bad_or_stale_settings_fall_back_to_defaults(qt_app, monkeypatch, tmp_path, isolated_settings):
+    from pluto_com_lite.ui import persist as P
+    win = _new_window(monkeypatch)
+    default_lo = win.tx_tab.lo.value()
+    win.tx_tab.file_path.setText(str(tmp_path / "gone.png"))   # deleted before the next start
+    win.save_settings()
+    dispose_window(win)
+    qs = P.store()
+    qs.setValue("tx/lo", "not a number")
+    qs.setValue("tx/modem", "{broken json")
+    qs.setValue("channel/config", '{"fading": "rayleigh", "unknown_field": 1}')
+    qs.sync()
+    win = _new_window(monkeypatch)
+    assert win.tx_tab.lo.value() == default_lo
+    assert win.tx_tab.file_path.text() == ""
+    assert win.channel.cfg.fading == "rayleigh"
+    dispose_window(win)
+
+    qs = P.store()
+    qs.setValue("version", P.VERSION + 1)               # saved by another layout: ignored
+    qs.setValue("tx/att", -5.0)
+    qs.sync()
+    win = _new_window(monkeypatch)
+    assert win.tx_tab.att.value() != -5.0
+    dispose_window(win)
+
+
+def test_reset_settings_flag_clears_the_store(qt_app, isolated_settings):
+    from pluto_com_lite.ui import persist as P
+    qs = P.store()
+    qs.setValue("version", P.VERSION)
+    qs.setValue("tx/att", -5.0)
+    qs.sync()
+    from pluto_com_lite import app
+    import pluto_com_lite.ui.main_window as mw
+    shown = []
+    orig = mw.MainWindow
+
+    class Probe(orig):
+        def show(self):                                  # not on screen; keep it to dispose
+            shown.append(self)
+    mw.MainWindow = Probe
+    try:
+        qt_app.exec = lambda: 0
+        assert app.main(["--sim", "--reset-settings"]) == 0
+    finally:
+        mw.MainWindow = orig
+        del qt_app.exec
+    assert len(shown) == 1
+    assert shown[0].tx_tab.att.value() != -5.0
+    dispose_window(shown[0])
+    assert not P.store().contains("tx/att")

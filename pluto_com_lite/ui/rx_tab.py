@@ -38,6 +38,9 @@ def mod_name(p) -> str:
 
 
 class RxTab(QWidget):
+    PERSIST = ("lo", "fs", "bw_auto", "bw", "gain_mode", "gain", "buf", "demod_on", "modem",
+               "save_decoded", "save_demod", "rec_max", "out_dir")   # ui/persist.py, in restore order
+
     def __init__(self, app):
         super().__init__()
         self.app = app

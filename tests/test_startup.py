@@ -1,6 +1,7 @@
 """Start-up: the requested device, else the first Pluto found, else simulator mode."""
 
 import pytest
+from conftest import dispose_window
 
 pytest.importorskip("PySide6.QtWidgets")
 
@@ -41,5 +42,4 @@ def test_start_up_falls_back_to_simulator(qt_app, monkeypatch, found, initial, e
         assert win.radio.info()["Model"] == expect_model
         assert ("[SIMULATOR]" in win.windowTitle()) is expect_sim
     finally:
-        win.disconnect_device()
-        win.deleteLater()
+        dispose_window(win)

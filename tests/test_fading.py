@@ -5,6 +5,7 @@ import time
 
 import numpy as np
 import pytest
+from conftest import dispose_window
 from scipy import special
 from scipy.optimize import brentq
 
@@ -285,5 +286,4 @@ def test_channel_tab_and_status_lines(qt_app, monkeypatch):
         assert not tabs.isTabVisible(idx)
         assert all(st.isHidden() for st in statuses)
     finally:
-        win.disconnect_device()
-        win.deleteLater()
+        dispose_window(win)

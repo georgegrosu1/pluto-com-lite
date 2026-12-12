@@ -28,6 +28,12 @@ from ..workers import TxStreamWorker
 from .common import (IssuesView, ModemParamsWidget, debounce, labeled_check, set_range_keep,
                      spin, stat_label, with_actions)
 
+# Settings kept between sessions (ui/persist.py), in restore order.
+PERSIST = ("lo", "fs", "bw_auto", "bw", "att", "level", "kind", "src_text", "src_file", "text",
+           "file_path", "media_type", "txt_zlib", "img_dim", "img_fmt", "img_q", "img_gray",
+           "aud_rate", "aud_codec", "aud_len", "aud_norm", "raw_zlib", "fec", "interleave",
+           "modem", "mode", "gap", "tone_f", "tt_f1", "tt_f2", "noise_bw", "chirp_bw", "chirp_T")
+
 SIGNALS = ("Data packets", "CW tone", "Two-tone", "Band-limited noise", "Linear chirp")
 APPROX_FULL_SCALE_DBM = 5.0     # rough Pluto CW output at 0 dBFS / 0 dB attenuation
 MAX_WAVEFORM_SAMPLES = 1 << 24  # 16.8 M complex64 samples = 134 MB held in memory
@@ -40,6 +46,13 @@ FILE_FILTER = ("All supported (*.txt *.md *.csv *.json *.log *.xml *.html *.jpg 
 
 
 class TxTab(QWidget):
+    PERSIST = PERSIST
+
+    @staticmethod
+    def persist_skip(name: str, value) -> bool:
+        """Do not restore a file that has been moved or deleted since."""
+        return name == "file_path" and bool(value) and not os.path.isfile(str(value))
+
     def __init__(self, app):
         super().__init__()
         self.app = app

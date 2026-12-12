@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QComboBox, QLabel, QMainWindow, QMessageBox, QPus
 
 from ..device import DeviceError, is_sim_uri, open_radio, scan_devices
 from ..limits import HwLimits
+from . import persist as P
 from .channel_panel import ChannelModel
 from .channel_tab import ChannelTab
 from .device_tab import DeviceTab
@@ -79,9 +80,54 @@ class MainWindow(QMainWindow):
         self._timer.timeout.connect(self.device_tab.refresh)
         self._timer.start()
 
+        self._wanted_tab = None
+        self.load_settings()
         self.scan(select=initial_uri)
         QTimer.singleShot(100, self, lambda: self._auto_connect(initial_uri))
         self._on_tx_state()
+
+    # ------------------------------------------------------------- settings
+    def _persisted_tabs(self):
+        return (("tx", self.tx_tab), ("rx", self.rx_tab), ("spectrum", self.spectrum_tab),
+                ("channel_view", self.channel_tab))
+
+    def load_settings(self) -> None:
+        """Restore what the user had set last time (see ui/persist.py)."""
+        qs = P.store()
+        try:
+            if int(qs.value("version", 0)) != P.VERSION:
+                return
+        except (TypeError, ValueError):
+            return
+        geom = qs.value("window/geometry")
+        if geom is not None:
+            self.restoreGeometry(geom)
+        try:
+            self.channel.set(P.channel_from_json(qs.value("channel/config", "{}")))
+        except (TypeError, ValueError):
+            pass
+        for group, tab in self._persisted_tabs():
+            P.load_tab(qs, group, tab)
+        self._wanted_tab = qs.value("window/tab")
+        self._select_wanted_tab()
+
+    def save_settings(self) -> None:
+        qs = P.store()
+        qs.clear()
+        qs.setValue("version", P.VERSION)
+        qs.setValue("window/geometry", self.saveGeometry())
+        qs.setValue("window/tab", self.tabs.tabText(self.tabs.currentIndex()))
+        qs.setValue("channel/config", P.channel_to_json(self.channel.cfg))
+        for group, tab in self._persisted_tabs():
+            P.save_tab(qs, group, tab)
+        qs.sync()
+
+    def _select_wanted_tab(self) -> None:
+        for i in range(self.tabs.count()):
+            if self.tabs.tabText(i) == self._wanted_tab and self.tabs.isTabVisible(i):
+                self.tabs.setCurrentIndex(i)
+                self._wanted_tab = None
+                return
 
     # ------------------------------------------------------------- helpers
     @property
@@ -207,6 +253,8 @@ class MainWindow(QMainWindow):
         self.conn_label.setStyleSheet("background:#6b4e16; color:white; border-radius:4px"
                                       if self.sim_mode else "")
         self.status(f"Connected to {info.get('Model')} ({uri})")
+        if self._wanted_tab:
+            self._select_wanted_tab()
         self._on_tx_state()
         return None
 
@@ -232,5 +280,6 @@ class MainWindow(QMainWindow):
         self._on_tx_state()
 
     def closeEvent(self, event) -> None:
+        self.save_settings()
         self.disconnect_device()
         super().closeEvent(event)

@@ -8,6 +8,7 @@ Start, and most come with a one-click fix.
 run.bat                          # first Pluto found (USB); none attached -> simulator mode
 run.bat --sim                    # simulator mode, even with a Pluto attached
 run.bat --uri ip:192.168.2.1     # a given device; if it cannot be opened -> simulator mode
+run.bat --reset-settings         # forget the saved settings, start with the defaults
 ```
 
 `run.bat` is the only entry point. On the first start it also sets up the environment (see
@@ -216,7 +217,7 @@ FSK / QAM / OFDM, decoded files, offline decoding of a recording, the RX and spe
 tabs recording from the simulator), the fading channel (Rayleigh / Rician statistics, Jakes
 autocorrelation J0, Doppler band limits, K factor, path-gain normalization, block-split invariance
 of every filter path, exact static two-ray response, the simulator applying fading and path loss,
-links through Rician flat fading and OFDM vs single carrier in ETU, the Channel tab and summary lines), the theory
+links through Rician flat fading and OFDM vs single carrier in ETU, the Channel tab and summary lines), the UI (action buttons always on screen, settings restored in the next session, bad or stale saved values ignored), the theory
 checks, sweep planning, power normalization, coherent tones and the start-up rule (first Pluto found, else simulator mode, never an error dialog). Tested on the Pluto: all modulations in cyclic and send-once modes
 through **digital loopback** with no checksum failures at 100 % USB throughput; sweep freshness after
 retune; full 70 MHz – 6 GHz sweep; raw IQ + demodulated-frame recording through digital loopback
@@ -225,6 +226,11 @@ recorded sweep.
 
 ## Notes
 
+* **Settings are kept between sessions:** carrier, rates, modulation, FEC, source encoding, the
+  message or file to send, the analyzer range and display, the simulated channel, the output
+  folders, the window size, the splitters and the open tab. TX always starts off. Not kept: the
+  loopback mode and XO correction (they belong to one device) and the 3D view. They are stored
+  per user (the registry on Windows); `--reset-settings` clears them.
 * **Testing without radiating:** Device tab → Loopback = Digital. TX samples go straight to RX
   inside the AD936x.
 * Stopping TX sets −89.75 dB attenuation and powers down the TX LO, so there is no LO leakage.
@@ -254,6 +260,7 @@ pluto_com_lite/
   dsp/fading.py      Rayleigh / Rician fading channel, flat and frequency selective (GMEDS,
                      port of cognitive-aether), streaming for the simulator
   dsp/signals.py     tones (coherent), noise, chirp
-  ui/                main window, tabs (Channel tab: channel_tab.py, channel_panel.py)
+  ui/                main window, tabs (Channel tab: channel_tab.py, channel_panel.py),
+                     persist.py (settings kept between sessions)
 tests/               pytest suite
 ```

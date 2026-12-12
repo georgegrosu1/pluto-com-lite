@@ -53,6 +53,11 @@ def bin_to_grid(f: np.ndarray, p: np.ndarray, start: float, stop: float, n: int)
 
 
 class SpectrumTab(QWidget):
+    PERSIST = ("preset", "start_f", "stop_f", "mode_ss", "mode_cs", "fs_auto", "fs", "bw_auto",
+               "bw", "nfft", "window", "averages", "usable", "gain_mode", "gain", "dc", "ref",
+               "rng", "cmap", "history", "show_live", "show_avg", "show_max", "show_peak",
+               "avg_n", "rec_max", "out_dir")   # ui/persist.py, in restore order
+
     def __init__(self, app):
         super().__init__()
         self.app = app
