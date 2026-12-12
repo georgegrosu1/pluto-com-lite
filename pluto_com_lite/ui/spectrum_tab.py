@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import time
+import os
 
 import numpy as np
 import pyqtgraph as pg
@@ -12,9 +12,11 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFormLayout, QGroupBox, 
                                QSpinBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import limits as L
+from .. import recording as R
 from ..dsp import spectrum as sp
 from ..workers import SpectrumSettings, SpectrumWorker
-from .common import IssuesView, debounce, labeled_check, set_range_keep, spin, stat_label
+from .common import (FolderRow, IssuesView, debounce, labeled_check, max_size_spin,
+                     set_range_keep, spin, stat_label)
 
 PRESETS = {
     "Custom": None,
@@ -210,6 +212,32 @@ class SpectrumTab(QWidget):
         self.info = QLabel("")
         self.info.setWordWrap(True)
         lv.addWidget(self.info)
+
+        save = QGroupBox("Save to disk")
+        sf = QFormLayout(save)
+        self.out_dir = FolderRow(R.DEFAULT_DIR, "Where raw IQ recordings are saved")
+        sf.addRow("Folder", self.out_dir)
+        rec = QHBoxLayout()
+        self.rec_btn = QPushButton("⏺  Record raw IQ")
+        self.rec_btn.setCheckable(True)
+        self.rec_btn.setStyleSheet("QPushButton:checked { background: #8b1d1d; color: white; "
+                                   "font-weight: bold; }")
+        self.rec_btn.setToolTip(
+            "Record the raw samples of every capture as SigMF (.sigmf-data + .sigmf-meta). "
+            "Each capture (sweep step) is a SigMF capture segment with its own centre "
+            "frequency, sweep / step number and time.\nPress it before Run / Single sweep "
+            "to record from the first capture (Single sweep: exactly one sweep).")
+        self.rec_btn.toggled.connect(self.toggle_record)
+        self.rec_max = max_size_spin()
+        rec.addWidget(self.rec_btn, 1)
+        rec.addWidget(QLabel("max"))
+        rec.addWidget(self.rec_max)
+        sf.addRow(rec)
+        self.rec_label = QLabel("")
+        self.rec_label.setWordWrap(True)
+        self.rec_label.setStyleSheet("color: #9aa3b2")
+        sf.addRow(self.rec_label)
+        lv.addWidget(save)
         lv.addStretch(1)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -345,6 +373,7 @@ class SpectrumTab(QWidget):
         self.run_btn.setEnabled(not on and ok)
         self.single_btn.setEnabled(not on and ok)
         self.stop_btn.setEnabled(on)
+        self.rec_btn.setEnabled(on or self.app.radio is not None)
 
     def is_running(self) -> bool:
         return self.worker is not None and self.worker.isRunning()
@@ -451,23 +480,87 @@ class SpectrumTab(QWidget):
         self.worker.progress.connect(lambda i, n: (self.progress.setMaximum(n),
                                                    self.progress.setValue(i)))
         self.worker.error.connect(lambda m: self.app.status(m, error=True))
+        self.worker.rec_stopped.connect(self._on_rec_stopped)
         self.worker.finished.connect(self._on_finished)
+        if self.rec_btn.isChecked() and not self._start_raw():     # armed before the start
+            self._uncheck_rec()
         self.worker.start()
         self._set_running(True)
         self.app.tx_tab.validate()
 
     def stop(self) -> None:
         if self.worker is not None:
-            self.worker.stop()
-            self.worker = None
+            w, self.worker = self.worker, None
+            w.stop()
+            self._recording_closed(w)
         self._set_running(False)
         self.app.tx_tab.validate()
 
     def _on_finished(self) -> None:
         if self.worker is not None and not self.worker.isRunning():
-            self.worker = None
+            w, self.worker = self.worker, None
+            self._recording_closed(w)
         self._set_running(False)
         self.app.tx_tab.validate()
+
+    # ------------------------------------------------------------ raw IQ
+    def _start_raw(self) -> bool:
+        s = self.settings()
+        span = f"{s.start / 1e6:.3f}-{s.stop / 1e6:.3f}MHz"
+        base = os.path.join(self.out_dir.path(), f"spectrum_{R.stamp()}_{span}_"
+                                                 f"{s.fs / 1e6:.3f}MSPS")
+        info = self.app.radio.info() if self.app.radio is not None else {}
+        hw = " ".join(v for v in (info.get("Model", ""), info.get("Serial", "")) if v and v != "-")
+        try:
+            rec = self.worker.start_recording(
+                base, s.fs,
+                f"pluto-com-lite spectrum analyzer, {L.fmt_hz(s.start)} - {L.fmt_hz(s.stop)}, "
+                f"{L.fmt_sps(s.fs)}; one capture segment per capture (sweep step)",
+                hw, {"start_hz": s.start, "stop_hz": s.stop, "rf_bandwidth": s.bw,
+                     "fft_size": s.nfft, "window": s.window, "gain_mode": s.gain_mode,
+                     "gain_db": s.gain, "simulated": bool(self.app.sim_mode)},
+                self.rec_max.value() * 1024 ** 2)
+        except OSError as exc:
+            self.app.status(f"Cannot record: {exc}", error=True)
+            return False
+        self.rec_label.setText(f"Recording to {os.path.basename(rec.data_path)}")
+        return True
+
+    def _uncheck_rec(self) -> None:
+        self.rec_btn.blockSignals(True)
+        self.rec_btn.setChecked(False)
+        self.rec_btn.blockSignals(False)
+
+    def toggle_record(self, on: bool) -> None:
+        if self.worker is None:
+            self.rec_label.setText("Armed: raw IQ is recorded from the next Run / Single sweep."
+                                   if on else "")
+            return
+        if on:
+            if not self._start_raw():
+                self._uncheck_rec()
+        else:
+            self._raw_saved(self.worker.stop_recording())
+
+    def _raw_saved(self, rec, reason: str = "") -> None:
+        if rec is None:
+            return
+        self.rec_label.setText(
+            (reason + "\n" if reason else "")
+            + f"Saved {len(rec.captures)} capture(s), {rec.n} samples "
+              f"({R.fmt_bytes(rec.nbytes)}) to {os.path.basename(rec.data_path)} "
+              "(+ .sigmf-meta)")
+
+    def _on_rec_stopped(self, reason: str) -> None:
+        self._uncheck_rec()
+        if self.worker is not None:
+            self._raw_saved(self.worker._rec_done, reason)
+        self.app.status(reason)
+
+    def _recording_closed(self, w: SpectrumWorker) -> None:
+        if self.rec_btn.isChecked() or w._rec_done is not None:
+            self._uncheck_rec()
+            self._raw_saved(w._rec_done)
 
     # ------------------------------------------------------------- traces
     def reset_traces(self) -> None:
@@ -510,6 +603,11 @@ class SpectrumTab(QWidget):
         self.hist3d[:, 0] = row3
         self._last_info = info
         self._dirty = True
+        rec = info.get("recording")
+        if rec is not None:
+            secs, nbytes, caps = rec
+            self.rec_label.setText(f"Recording raw IQ... {caps} capture(s), "
+                                   f"{R.fmt_bytes(nbytes)}")
         if self._autoscale_pending:
             self._autoscale_pending = False
             self.autoscale()

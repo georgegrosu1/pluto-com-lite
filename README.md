@@ -42,8 +42,8 @@ The screenshots below were taken in simulator mode (`run.bat --sim`).
 | Tab | What it does |
 |---|---|
 | **Transmit** | Carrier, sample rate, RF filter, attenuation, digital peak level. Signals: **data packets** (a typed message, a text file, an image, a sound file or any file, see [Sending files](#sending-files)), CW tone, two-tone, band-limited noise, chirp. Mode: repeat forever (cyclic buffer) or send once (streamed). Shows a preview of the encoded file (image, playable audio), the waveform's spectrum and time trace, the payload size and airtime, the occupied bandwidth, PAPR and a rough output power. |
-| **Receive** | Live spectrum, time trace, constellation (PSK/QAM) or FM-discriminator trace (FSK), level meter with ADC-clip indicator, AGC gain, RSSI, USB throughput, carrier offset, SNR, frame counters, FEC in use and bits it corrected, progress of a file being received. Text, images (with a preview) and audio (with a Play button) are rebuilt and saved to `received/`; double-click a row to open the file. Can record IQ (`.cf32`). |
-| **Spectrum analyzer** | Start/stop or centre/span, presets. Spans wider than the instantaneous bandwidth are swept and stitched automatically. Settings: FFT size → RBW, window, averaging, live / average / max-hold traces, peak marker, auto scale. **2D** view: trace + waterfall. **3D** view: OpenGL surface (frequency × time × power). |
+| **Receive** | Live spectrum, time trace, constellation (PSK/QAM) or FM-discriminator trace (FSK), level meter with ADC-clip indicator, AGC gain, RSSI, USB throughput, carrier offset, SNR, frame counters, FEC in use and bits it corrected, progress of a file being received. Text, images (with a preview) and audio (with a Play button) are rebuilt; double-click a row to open the file. **Saves** the decoded files, the demodulated frames and the raw IQ, and decodes saved recordings (see [Saving to disk](#saving-to-disk)). |
+| **Spectrum analyzer** | Start/stop or centre/span, presets. Spans wider than the instantaneous bandwidth are swept and stitched automatically. Settings: FFT size → RBW, window, averaging, live / average / max-hold traces, peak marker, auto scale. **2D** view: trace + waterfall. **3D** view: OpenGL surface (frequency × time × power). **Records the raw IQ** of every capture (SigMF, one capture segment per sweep step). |
 | **Device** | Model, firmware and limits read from the device, temperature, TX state, **loopback** (digital TX→RX for zero-emission testing), XO correction, a summary of the theory. |
 
 ## Sending files
@@ -76,6 +76,28 @@ Measured in the simulator channel (QPSK at 125 kBd, 1.5 dB SNR over 1 MHz): 12 o
 without FEC, 23-25 of 25 with any of the codes. In the GUI, a 1280x800 PNG test card (97 kB)
 became a 4.6 kB JPEG and went through in 20 frames, a 4 s WAV (345 kB) became 15.7 kB of IMA
 ADPCM, and a text file arrived byte-identical.
+
+## Saving to disk
+
+The Receive and Spectrum analyzer tabs have a **Save to disk** group with an output folder
+(default `received/`, git-ignored).
+
+| What | Where | Content |
+|---|---|---|
+| **Raw IQ** (Receive, Spectrum analyzer) | `rx_<time>_<LO>_<fs>.sigmf-data` / `spectrum_<time>_<range>_<fs>.sigmf-data` + `.sigmf-meta` | [SigMF](https://sigmf.org) recording: complex float32 samples (`cf32_le`, ADC full scale = 1.0) and JSON metadata with the sample rate, hardware, gain, RF bandwidth and one *capture segment* per tuning: centre frequency, start sample, UTC time (spectrum analyzer: sweep and step number of every capture). In the Receive tab every decoded frame is an *annotation* (sample span, band, label such as `file #12 3/20 ok`, SNR / CFO). |
+| **Demodulated frames** (Receive) | `demod_<time>_<LO>/` | `symbols.cf32`: each frame's symbols after synchronization, carrier / phase recovery and (OFDM) equalization; `payloads.bin`: the decoded payload bytes (FEC corrected, CRC checked); `frames.csv`: one row per frame with time, sample index, CRC result, header (kind, message id, fragment i/n, FEC, interleaver), bits fixed by the FEC, CFO, SNR, sync correlation and the offsets into the two files; `meta.json`: LO, sample rate, modem parameters. |
+| **Decoded messages and files** (Receive) | output folder | Rebuilt files under their own name (`_1`, `_2`, ... when the name exists); typed text messages appended to `messages.txt`. On by default; when off, files are only shown in the list. |
+
+* **Record raw IQ** can be pressed before *Start RX* / *Run* / *Single sweep* (the button is
+  "armed") so the recording starts with the first sample; *Single sweep* then records exactly one
+  sweep. The recording stops by itself at the size limit (default 2048 MB; 1 MSPS = 8 MB/s) or when
+  the sample rate changes (a SigMF file has one sample rate); a retune starts a new capture segment.
+* **Decode a recording...** runs a saved recording (SigMF, or a raw `.cf32` at the sample rate set in
+  the tab) through the same demodulator, with the tab's demodulator settings. The messages appear
+  in the list and are saved as selected; with *Demodulated frames* on, the frames are saved too.
+  Capture segments are treated as discontinuities (the receiver restarts at each one).
+* Read a recording in Python with `pluto_com_lite.recording.read_iq(path)` (returns the samples,
+  the sample rate and the metadata), or with any SigMF tool (GNU Radio, inspectrum, SigDigger, ...).
 
 ## Built-in checks
 
@@ -132,10 +154,14 @@ uv run pytest
 The tests cover the modem (all six modulations and all four FEC codes through a channel with
 frequency offset, noise and random buffer splits; FEC gain at low SNR; noise-only false
 alarms), the FEC codes (Golay minimum distance, error-correction capacity, header CRC), the
-media codecs (image formats, audio codecs with SNR limits, text, raw files, long names), the
-theory checks, sweep planning, power normalization, coherent tones and the start-up rule (first Pluto found, else simulator mode, never an error dialog). Tested on the Pluto: all modulations in cyclic and send-once modes
+media codecs (image formats, audio codecs with SNR limits, text, raw files, long names), saving to
+disk (SigMF round trip, capture segments and annotations, size limit, demodulated-frame files for
+FSK / QAM / OFDM, decoded files, offline decoding of a recording, the RX and spectrum workers and
+tabs recording from the simulator), the theory checks, sweep planning, power normalization, coherent tones and the start-up rule (first Pluto found, else simulator mode, never an error dialog). Tested on the Pluto: all modulations in cyclic and send-once modes
 through **digital loopback** with no checksum failures at 100 % USB throughput; sweep freshness after
-retune; full 70 MHz – 6 GHz sweep.
+retune; full 70 MHz – 6 GHz sweep; raw IQ + demodulated-frame recording through digital loopback
+(QPSK: 179 of 179 frames annotated in the recording and decoded again offline from it) and a
+recorded sweep.
 
 ## Notes
 
@@ -157,7 +183,8 @@ pluto_com_lite/
   device.py          PlutoRadio (pyadi-iio) and SimulatedRadio, same API
   limits.py          hardware limits + the theory checks (Issue objects with fixes)
   media.py           source encoding: text, images (Qt), audio codecs, file container
-  workers.py         QThreads: RX stream/demod, spectrum sweep, streamed TX
+  recording.py       SigMF raw IQ recorder / reader, demodulated-frame files, decoded-file saving
+  workers.py         QThreads: RX stream/demod, spectrum sweep, streamed TX, recording decoder
   dsp/fec.py         repetition, Hamming (7,4), Golay (24,12), interleaver
   dsp/framing.py     preamble/sync, FEC-coded header and body, PN9 whitening, CRC,
                      fragmentation/reassembly

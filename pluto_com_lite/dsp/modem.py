@@ -330,6 +330,11 @@ class DecodedFrame:
     rho: float
     abs_index: int
     corrected: int = 0          # bit errors fixed by the FEC
+    # demodulated symbols of the frame (header + body) after synchronization and
+    # equalization: complex constellation points (PSK / QAM / OFDM subcarriers) or
+    # real FM-discriminator values (FSK, +-1 nominal)
+    symbols: np.ndarray | None = None
+    n_samples: int = 0          # length of the frame on air (from the preamble start)
 
 
 @dataclass
@@ -376,6 +381,11 @@ class PacketReceiver:
         self._ones_rev = self._ones_kernel[::-1].copy()
         self.lp = lowpass_taps(cutoff, fs)
         self.reset()
+
+    @property
+    def group_delay(self) -> int:
+        """Samples by which frame positions (``abs_index``) lag the input stream."""
+        return 0 if self.lp is None else (len(self.lp) - 1) // 2
 
     # ------------------------------------------------------------------ state
     def reset(self) -> None:
@@ -478,7 +488,8 @@ class PacketReceiver:
             res = fr.parse_body(hdr, soft[self.HDR_BITS:])
             mag = np.abs(soft)
             snr = 10 * np.log10(np.mean(mag) ** 2 / max(np.var(mag), 1e-12))
-            frames.append(self._finish(res, hdr, cfo, snr, rho[p], p, K + nb))
+            frames.append(self._finish(res, hdr, cfo, snr, rho[p], p, K + nb,
+                                       soft.astype(np.float32)))
             seg = slice(p, min(L, p + (K + 48) * sps))
             self.stats.view = {"kind": "fsk", "trace": ((d[seg] - mu) / amp).astype(np.float32),
                                "marks": (np.arange(0, seg.stop - seg.start, sps))}
@@ -544,7 +555,8 @@ class PacketReceiver:
             res = fr.parse_body(hdr, soft[self.HDR_BITS:])
             err = np.mean(np.abs(r - dec) ** 2)
             snr = 10 * np.log10(1.0 / max(err, 1e-12))
-            frames.append(self._finish(res, hdr, cfo, snr, rho[p], p, K + nsym))
+            frames.append(self._finish(res, hdr, cfo, snr, rho[p], p, K + nsym,
+                                       r.astype(np.complex64)))
             self.stats.view = {"kind": "psk", "symbols": r.astype(np.complex64)}
         return frames, defer
 
@@ -602,19 +614,22 @@ class PacketReceiver:
         return self.demap.soft(r), r, dec
 
     # ---------------------------------------------------------------- common
-    def _finish(self, res, hdr, cfo, snr, rho, p, n_sym) -> DecodedFrame:
+    def _finish(self, res, hdr, cfo, snr, rho, p, n_sym, symbols=None) -> DecodedFrame:
         st = self.stats
         st.cfo_hz, st.snr_db = float(cfo), float(snr)
+        n_samples = n_sym * self.sps
         if res is None:
             st.crc_fail += 1
             self._last_end = self._abs0 + p + self.K * self.sps
-            return DecodedFrame(hdr, b"", False, cfo, snr, float(rho), self._abs0 + p)
+            return DecodedFrame(hdr, b"", False, cfo, snr, float(rho), self._abs0 + p,
+                                symbols=symbols, n_samples=n_samples)
         st.frames_ok += 1
         self._last_end = self._abs0 + p + n_sym * self.sps
         payload, corrected = res
         st.fec_corrected += corrected
         st.fec_name = fr.F.FEC_NAMES.get(hdr.fec, "?") + (" + interleaver" if hdr.interleave else "")
-        return DecodedFrame(hdr, payload, True, cfo, snr, float(rho), self._abs0 + p, corrected)
+        return DecodedFrame(hdr, payload, True, cfo, snr, float(rho), self._abs0 + p, corrected,
+                            symbols=symbols, n_samples=n_samples)
 
 
 # --------------------------------------------------------------------------- #

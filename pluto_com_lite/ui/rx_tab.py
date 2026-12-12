@@ -3,27 +3,36 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import time
-from datetime import datetime
 
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox,
-                               QHBoxLayout, QHeaderView, QLabel, QPushButton, QScrollArea,
-                               QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
+                               QScrollArea, QSplitter, QTableWidget, QTableWidgetItem,
+                               QVBoxLayout, QWidget)
 
 from .. import limits as L
 from .. import media
+from .. import recording as R
 from ..dsp import framing as fr
-from ..workers import RxSettings, RxWorker
-from .common import (IssuesView, LevelMeter, ModemParamsWidget, debounce, labeled_check,
-                     set_range_keep, spin, stat_label)
+from ..workers import FileDecodeWorker, RxSettings, RxWorker
+from .common import (FolderRow, IssuesView, LevelMeter, ModemParamsWidget, debounce,
+                     labeled_check, max_size_spin, set_range_keep, spin, stat_label)
 
-RECEIVED_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
-    os.path.abspath(__file__)))), "received")
+RECEIVED_DIR = R.DEFAULT_DIR
 BUFFER_SIZES = [1 << k for k in range(12, 21)]
+IQ_FILTER = ("IQ recordings (*.sigmf-data *.sigmf-meta *.cf32 *.bin);;"
+             "SigMF (*.sigmf-data *.sigmf-meta);;Raw complex float32 (*.cf32 *.bin);;All files (*)")
+
+
+def mod_name(p) -> str:
+    if p.is_ofdm:
+        return f"OFDM-{p.ofdm_nfft} {p.ofdm_mod}"
+    return f"{p.modulation} {L.fmt_hz(p.symbol_rate)[:-2]}Bd"
 
 
 class RxTab(QWidget):
@@ -31,8 +40,11 @@ class RxTab(QWidget):
         super().__init__()
         self.app = app
         self.worker: RxWorker | None = None
+        self.file_worker: FileDecodeWorker | None = None
         self.issues: list[L.Issue] = []
         self._rows: dict[tuple, int] = {}
+        self._blobs: dict[int, bytes] = {}      # row -> file content that was not saved
+        self._last_q = "-"                       # SNR / CFO of the last frame
         self._player = None
         self._validate_later = debounce(self, 150, self._on_settings_changed)
         self._build()
@@ -88,14 +100,50 @@ class RxTab(QWidget):
         btns.addWidget(self.start_btn)
         btns.addWidget(self.stop_btn)
         lv.addLayout(btns)
+
+        save = QGroupBox("Save to disk")
+        sf = QFormLayout(save)
+        self.out_dir = FolderRow(RECEIVED_DIR)
+        sf.addRow("Folder", self.out_dir)
+        self.save_decoded = labeled_check(
+            "Decoded messages and files", True,
+            "Rebuilt files (images, sound, text, raw files) are saved under their own name; "
+            "typed text messages are appended to messages.txt")
+        self.save_demod = labeled_check(
+            "Demodulated frames (symbols, payloads, CSV)", False,
+            "Per RX run, a folder demod_<time> with every frame's symbols after "
+            "synchronization (symbols.cf32), the decoded payloads (payloads.bin), a CSV index "
+            "(frames.csv: CRC, header, SNR, CFO, ...) and the receiver settings (meta.json)")
+        sf.addRow(self.save_decoded)
+        sf.addRow(self.save_demod)
         rec = QHBoxLayout()
-        self.rec_btn = QPushButton("⏺  Record IQ")
+        self.rec_btn = QPushButton("⏺  Record raw IQ")
         self.rec_btn.setCheckable(True)
+        self.rec_btn.setStyleSheet("QPushButton:checked { background: #8b1d1d; color: white; "
+                                   "font-weight: bold; }")
+        self.rec_btn.setToolTip(
+            "Record the received samples as SigMF (.sigmf-data + .sigmf-meta): sample rate, "
+            "LO and decoded frames (as annotations) are stored with them.\n"
+            "Press it before Start RX to record from the first sample.")
         self.rec_btn.toggled.connect(self.toggle_record)
+        self.rec_max = max_size_spin()
+        rec.addWidget(self.rec_btn, 1)
+        rec.addWidget(QLabel("max"))
+        rec.addWidget(self.rec_max)
+        sf.addRow(rec)
         self.rec_label = QLabel("")
-        rec.addWidget(self.rec_btn)
-        rec.addWidget(self.rec_label, 1)
-        lv.addLayout(rec)
+        self.rec_label.setWordWrap(True)
+        self.rec_label.setStyleSheet("color: #9aa3b2")
+        sf.addRow(self.rec_label)
+        self.decode_btn = QPushButton("Decode a recording...")
+        self.decode_btn.setToolTip(
+            "Demodulate and decode a saved recording (SigMF, or raw .cf32 at the sample rate "
+            "above) with the packet demodulator settings above. Results go to the message "
+            "list and are saved as selected here.")
+        self.decode_btn.clicked.connect(self.decode_recording)
+        sf.addRow(self.decode_btn)
+        self.save_demod.toggled.connect(self._toggle_demod)
+        lv.addWidget(save)
         lv.addStretch(1)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -164,10 +212,9 @@ class RxTab(QWidget):
         hdr.addWidget(QLabel("<b>Received messages</b>"))
         hdr.addStretch(1)
         clear = QPushButton("Clear")
-        opendir = QPushButton("Open received folder")
+        opendir = QPushButton("Open output folder")
         clear.clicked.connect(self._clear_messages)
-        opendir.clicked.connect(lambda: (os.makedirs(RECEIVED_DIR, exist_ok=True),
-                                         QDesktopServices.openUrl(QUrl.fromLocalFile(RECEIVED_DIR))))
+        opendir.clicked.connect(self.out_dir.open)
         hdr.addWidget(clear)
         hdr.addWidget(opendir)
         mv.addLayout(hdr)
@@ -251,7 +298,7 @@ class RxTab(QWidget):
         self.start_btn.setEnabled(not on and self.app.radio is not None
                                   and not L.has_errors(self.issues))
         self.stop_btn.setEnabled(on)
-        self.rec_btn.setEnabled(on)
+        self.rec_btn.setEnabled(on or self.app.radio is not None)
 
     def is_running(self) -> bool:
         return self.worker is not None and self.worker.isRunning()
@@ -354,9 +401,16 @@ class RxTab(QWidget):
         self.app.claim_rx(self)
         self.worker = RxWorker(radio, self.settings(), self._modem_or_none())
         self.worker.display.connect(self._on_display)
+        self.worker.frame.connect(self._on_frame)
         self.worker.message.connect(self._on_message)
         self.worker.error.connect(self._on_error)
+        self.worker.rec_stopped.connect(self._on_rec_stopped)
         self.worker.finished.connect(self._on_finished)
+        if self.rec_btn.isChecked():                 # armed before the start
+            if not self._start_raw():
+                self.rec_btn.setChecked(False)
+        if self.save_demod.isChecked():
+            self._start_demod()
         self.worker.start()
         self._update_region()
         self._set_running(True)
@@ -365,40 +419,181 @@ class RxTab(QWidget):
 
     def stop(self) -> None:
         if self.worker is not None:
-            self.rec_btn.setChecked(False)
-            self.worker.stop()
-            self.worker = None
+            w, self.worker = self.worker, None
+            w.stop()
+            self._recordings_closed(w)
         self._set_running(False)
         self.app.tx_tab.validate()
 
     def _on_finished(self) -> None:
         if self.worker is not None and not self.worker.isRunning():
-            self.worker = None
+            w, self.worker = self.worker, None
+            self._recordings_closed(w)
         self._set_running(False)
         self.app.tx_tab.validate()
 
     def _on_error(self, msg: str) -> None:
         self.app.status(msg, error=True)
 
+    # ------------------------------------------------------------- saving
+    def _hw_name(self) -> str:
+        info = self.app.radio.info() if self.app.radio is not None else {}
+        return " ".join(v for v in (info.get("Model", ""), info.get("Serial", "")) if v
+                        and v != "-")
+
+    def _start_raw(self) -> bool:
+        s = self.settings()
+        base = os.path.join(self.out_dir.path(), f"rx_{R.stamp()}_{s.lo / 1e6:.3f}MHz_"
+                                                 f"{s.fs / 1e6:.3f}MSPS")
+        p = self._modem_or_none()
+        desc = (f"pluto-com-lite receive, LO {L.fmt_hz(s.lo)}, {L.fmt_sps(s.fs)}"
+                + (f", demodulator {mod_name(p)}" if p else ""))
+        try:
+            rec = self.worker.start_recording(
+                base, s.fs, desc, self._hw_name(),
+                {"rf_bandwidth": s.bw, "gain_mode": s.gain_mode, "gain_db": s.gain,
+                 "simulated": bool(self.app.sim_mode)},
+                self.rec_max.value() * 1024 ** 2)
+        except OSError as exc:
+            self.app.status(f"Cannot record: {exc}", error=True)
+            return False
+        self.rec_label.setText(f"Recording to {os.path.basename(rec.data_path)}")
+        return True
+
     def toggle_record(self, on: bool) -> None:
+        if self.worker is None:
+            self.rec_label.setText("Armed: raw IQ is recorded from Start RX on." if on else "")
+            return
+        if on:
+            if not self._start_raw():
+                self.rec_btn.blockSignals(True)
+                self.rec_btn.setChecked(False)
+                self.rec_btn.blockSignals(False)
+        else:
+            self._raw_saved(self.worker.stop_recording())
+
+    def _raw_saved(self, rec, reason: str = "") -> None:
+        if rec is None:
+            return
+        ann = len(rec.annotations)
+        self.rec_label.setText(
+            (reason + "\n" if reason else "")
+            + f"Saved {rec.seconds:.2f} s ({R.fmt_bytes(rec.nbytes)}) to "
+              f"{os.path.basename(rec.data_path)} (+ .sigmf-meta)"
+            + (f", {ann} frame(s) annotated" if ann else ""))
+
+    def _on_rec_stopped(self, reason: str) -> None:
+        w = self.worker
+        self.rec_btn.blockSignals(True)
+        self.rec_btn.setChecked(False)
+        self.rec_btn.blockSignals(False)
+        if w is not None:
+            self._raw_saved(w._rec_done, reason)
+        self.app.status(reason)
+
+    def _demod_meta(self, fs: float, lo: float | None, source: str) -> dict:
+        p = self.modem.params()
+        return {"source": source, "lo_hz": lo, "sample_rate": fs,
+                "modulation": mod_name(p), "modem": p,
+                "samples_per_symbol": None if p.is_ofdm else p.sps(fs),
+                "simulated": bool(self.app.sim_mode)}
+
+    def _start_demod(self) -> None:
+        if self.worker is None:
+            return
+        s = self.settings()
+        folder = R.unique_path(os.path.join(self.out_dir.path(),
+                                            f"demod_{R.stamp()}_{s.lo / 1e6:.3f}MHz"))
+        try:
+            self.worker.start_demod(folder, self._demod_meta(s.fs, s.lo, "live RX"))
+        except OSError as exc:
+            self.app.status(f"Cannot save demodulated frames: {exc}", error=True)
+
+    def _toggle_demod(self, on: bool) -> None:
         if self.worker is None:
             return
         if on:
-            os.makedirs(RECEIVED_DIR, exist_ok=True)
-            s = self.settings()
-            default = os.path.join(RECEIVED_DIR, datetime.now().strftime(
-                f"iq_%Y%m%d_%H%M%S_{s.lo / 1e6:.3f}MHz_{s.fs / 1e6:.3f}MSPS.cf32"))
-            path, _ = QFileDialog.getSaveFileName(self, "Record IQ (complex64)", default,
-                                                  "Complex float32 (*.cf32 *.bin)")
-            if not path:
-                self.rec_btn.setChecked(False)
-                return
-            self.worker.start_recording(path)
-            self.rec_label.setText(f"Recording to {os.path.basename(path)}")
+            self._start_demod()
         else:
-            n = self.worker.stop_recording()
-            fs = self.settings().fs
-            self.rec_label.setText(f"Saved {n} samples ({n / fs:.2f} s)")
+            self._demod_saved(self.worker.stop_demod())
+
+    def _demod_saved(self, d) -> None:
+        if d is not None:
+            self.app.status(f"Demodulated frames: {d.frames} ({d.ok} good) saved in "
+                            f"{d.folder}", ms=15000)
+
+    def _recordings_closed(self, w: RxWorker) -> None:
+        """After the worker ended: report what its recorders saved."""
+        if self.rec_btn.isChecked() or w._rec_done is not None:
+            self.rec_btn.blockSignals(True)
+            self.rec_btn.setChecked(False)
+            self.rec_btn.blockSignals(False)
+            self._raw_saved(w._rec_done)
+        self._demod_saved(w.stop_demod())
+
+    # ------------------------------------------------------ offline decode
+    def decode_recording(self) -> None:
+        if self.file_worker is not None:
+            self.file_worker.stop()
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Decode a recording", self.out_dir.path(),
+                                              IQ_FILTER)
+        if not path:
+            return
+        try:
+            x, fs, meta = R.read_iq(path)
+        except Exception as exc:
+            QMessageBox.warning(self, "Decode a recording", f"Cannot read {path}:\n{exc}")
+            return
+        fs = fs or self.fs.value() * 1e6
+        caps = meta.get("captures") or [{}]
+        lo = caps[0].get("core:frequency")
+        errors = [i.message for i in self.modem.validate(fs, fs, "RX") if i.is_error]
+        if errors:
+            QMessageBox.warning(self, "Decode a recording",
+                                f"The demodulator settings do not fit the recording "
+                                f"({L.fmt_sps(fs)}):\n\n" + "\n".join(errors))
+            return
+        demod = None
+        if self.save_demod.isChecked():
+            name = os.path.basename(R.sigmf_base(path))
+            folder = R.unique_path(os.path.join(self.out_dir.path(), f"demod_{name}"))
+            demod = R.DemodRecorder(folder, self._demod_meta(fs, lo, path))
+        self.file_worker = FileDecodeWorker(path, self.modem.params(), fs, demod)
+        self.file_worker.frame.connect(self._on_frame)
+        self.file_worker.message.connect(self._on_message)
+        self.file_worker.progress.connect(
+            lambda v: self.decode_btn.setText(f"Decoding... {v:.0%}  (click to stop)"))
+        self.file_worker.error.connect(lambda m: QMessageBox.warning(self, "Decode", m))
+        self.file_worker.summary.connect(self._on_decode_summary)
+        self.file_worker.finished.connect(self._on_decode_finished)
+        self.file_worker.start()
+        self.app.status(f"Decoding {os.path.basename(path)} ({len(x) / fs:.2f} s at "
+                        f"{L.fmt_sps(fs)})")
+
+    def _on_decode_summary(self, d: dict) -> None:
+        demod = self.file_worker.demod if self.file_worker else None
+        self.rec_label.setText(
+            f"Recording decoded: {d['seconds']:.2f} s, {d['frames']} frame(s), {d['ok']} good, "
+            f"{d['messages']} message(s)"
+            + (f", {d['incomplete']} incomplete" if d["incomplete"] else "")
+            + (f"\nDemodulated frames saved in {os.path.basename(demod.folder)}" if demod
+               else ""))
+
+    def _on_decode_finished(self) -> None:
+        self.file_worker = None
+        self.decode_btn.setText("Decode a recording...")
+
+    def _on_frame(self, f) -> None:
+        self._last_q = f"{f.snr_db:.1f} dB / {f.cfo_hz:+.0f} Hz"
+        if self.file_worker is not None and not self.is_running():
+            sym = f.symbols                       # constellation of decoded recordings
+            if sym is not None and np.iscomplexobj(sym) and len(sym):
+                sym = sym[:: max(1, len(sym) // 3000)]
+                self.const.setData(sym.real, sym.imag)
+                self.demod_plot.setTitle("Constellation (recording)")
+                self.demod_plot.setXRange(-1.6, 1.6)
+                self.demod_plot.setYRange(-1.6, 1.6)
 
     # ------------------------------------------------------------ display
     def _on_display(self, d: dict) -> None:
@@ -450,8 +645,15 @@ class RxTab(QWidget):
             self.fsk_marks.setData(m, tr[m])
             self.demod_plot.setTitle("FM discriminator (last frame start, dots = symbol samples)")
             self.demod_plot.enableAutoRange()
-        if d["recording"] is not None:
-            self.rec_label.setText(f"Recording... {d['recording'] / fs:.1f} s")
+        rec, dem = d.get("recording"), d.get("demod")
+        if rec is not None:
+            secs, nbytes, ann = rec
+            self.rec_label.setText(f"Recording raw IQ... {secs:.1f} s, {R.fmt_bytes(nbytes)}"
+                                   + (f", {ann} frame(s) annotated" if ann else "")
+                                   + (f"\nDemodulated frames: {dem[0]} ({dem[1]} good)"
+                                      if dem else ""))
+        elif dem is not None:
+            self.rec_label.setText(f"Saving demodulated frames: {dem[0]} ({dem[1]} good)")
 
     def _on_message(self, msg: fr.Message, repeat: bool) -> None:
         key = (msg.kind, msg.msg_id, msg.first_seen)
@@ -459,39 +661,45 @@ class RxTab(QWidget):
             row = self._rows[key]
             self.table.item(row, 5).setText(str(msg.repeats))
             return
-        path, mtype = None, None
+        save = self.save_decoded.isChecked()
+        path, mtype, blob = None, None, None
         if msg.kind == fr.KIND_FILE:
-            try:
-                dec = media.unpack(msg.data)
-            except Exception as exc:
-                dec = media.Decoded(media.MEDIA_FILE, "received.bin", msg.data,
-                                    f"undecodable container ({exc}), saved raw")
-            os.makedirs(RECEIVED_DIR, exist_ok=True)
-            base, ext = os.path.splitext(os.path.basename(dec.name))
-            path = os.path.join(RECEIVED_DIR, base + ext)
-            i = 1
-            while os.path.exists(path):
-                path = os.path.join(RECEIVED_DIR, f"{base}_{i}{ext}")
-                i += 1
-            with open(path, "wb") as fh:
-                fh.write(dec.data)
+            if save:
+                try:
+                    path, dec = R.save_message(self.out_dir.path(), msg)
+                except OSError as exc:
+                    self.app.status(f"Could not save the received file: {exc}", error=True)
+                    save = False
+            if not save:
+                try:
+                    dec = media.unpack(msg.data)
+                except Exception as exc:
+                    dec = media.Decoded(media.MEDIA_FILE, "received.bin", msg.data,
+                                        f"undecodable container ({exc})")
+                blob = dec.data
             mtype = dec.media_type
             typ = media.MEDIA_NAMES[mtype]
-            content = f"{os.path.basename(path)} ({dec.description})"
+            content = (f"{os.path.basename(path) if path else dec.name + ' (not saved)'} "
+                       f"({dec.description})")
             if dec.text is not None:
                 content += ": " + dec.text[:200].replace("\n", " ")
         else:
             content, typ = msg.text, "Text"
-        st = self.worker.receiver.stats if self.worker and self.worker.receiver else None
-        q = "-" if st is None else f"{st.snr_db:.1f} dB / {st.cfo_hz:+.0f} Hz"
+            if save:
+                try:
+                    R.save_message(self.out_dir.path(), msg)
+                except OSError as exc:
+                    self.app.status(f"Could not save the message: {exc}", error=True)
         row = self.table.rowCount()
         self.table.insertRow(row)
         for col, val in enumerate([time.strftime("%H:%M:%S"), typ, str(msg.msg_id), content,
-                                   str(len(msg.data)), str(msg.repeats), q]):
+                                   str(len(msg.data)), str(msg.repeats), self._last_q]):
             item = QTableWidgetItem(val)
             item.setToolTip(val if path is None else f"{path}\n(double-click to open)")
             item.setData(Qt.UserRole, (path, mtype))
             self.table.setItem(row, col, item)
+        if blob is not None:
+            self._blobs[row] = blob
         self._rows[key] = row
         self.table.scrollToBottom()
         if mtype in (media.MEDIA_IMAGE, media.MEDIA_AUDIO):
@@ -504,10 +712,13 @@ class RxTab(QWidget):
 
     def _preview_row(self, row: int) -> None:
         path, mtype = self._row_file(row)
+        blob = self._blobs.get(row)
         self.rx_open.setEnabled(bool(path))
         self.rx_play.setEnabled(mtype == media.MEDIA_AUDIO)
-        if mtype == media.MEDIA_IMAGE and path:
-            pm = QPixmap(path)
+        if mtype == media.MEDIA_IMAGE and (path or blob):
+            pm = QPixmap(path) if path else QPixmap()
+            if blob is not None:
+                pm.loadFromData(blob)
             if not pm.isNull():
                 box = self.rx_img.size()
                 if pm.width() > box.width() or pm.height() > box.height():
@@ -524,8 +735,18 @@ class RxTab(QWidget):
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def _play_row(self) -> None:
-        path, mtype = self._row_file(self.table.currentRow())
-        if mtype != media.MEDIA_AUDIO or not path:
+        row = self.table.currentRow()
+        path, mtype = self._row_file(row)
+        if mtype != media.MEDIA_AUDIO:
+            return
+        if not path and row in self._blobs:            # not saved: play from a temp file
+            path = os.path.join(tempfile.gettempdir(), "pluto_com_lite_rx_audio.wav")
+            if self._player is not None:
+                self._player.stop()
+                self._player.setSource(QUrl())
+            with open(path, "wb") as fh:
+                fh.write(self._blobs[row])
+        if not path:
             return
         try:
             from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
@@ -543,7 +764,11 @@ class RxTab(QWidget):
     def _clear_messages(self) -> None:
         self.table.setRowCount(0)
         self._rows.clear()
+        self._blobs.clear()
         self._preview_row(-1)
 
     def shutdown(self) -> None:
+        if self.file_worker is not None:
+            self.file_worker.stop()
+            self.file_worker = None
         self.stop()

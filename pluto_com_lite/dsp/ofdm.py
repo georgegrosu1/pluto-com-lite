@@ -487,15 +487,20 @@ class OfdmReceiver:
         st.view = {"kind": "psk", "symbols": zf[:: max(1, len(zf) // 3000)].astype(np.complex64)}
         start_abs = self._abs0 + e
         self._last_end = self._abs0 + end
+        # BPSK header subcarriers, then the data subcarriers of the body
+        symbols = np.concatenate([z_h.ravel(), zf]).astype(np.complex64)
+        n_samples = end - e
         if res is None:
             st.crc_fail += 1
-            return DecodedFrame(hdr, b"", False, cfo, snr, float(rho[j]), start_abs)
+            return DecodedFrame(hdr, b"", False, cfo, snr, float(rho[j]), start_abs,
+                                symbols=symbols, n_samples=n_samples)
         payload, corrected = res
         st.frames_ok += 1
         st.fec_corrected += corrected
         st.fec_name = fr.F.FEC_NAMES.get(hdr.fec, "?") + (" + interleaver" if hdr.interleave
                                                          else "")
-        return DecodedFrame(hdr, payload, True, cfo, snr, float(rho[j]), start_abs, corrected)
+        return DecodedFrame(hdr, payload, True, cfo, snr, float(rho[j]), start_abs, corrected,
+                            symbols=symbols, n_samples=n_samples)
 
     def _equalize(self, y: np.ndarray, h: np.ndarray, first_index: int) -> np.ndarray:
         """Zero-forcing equalizer + pilot-based phase correction. Returns the data

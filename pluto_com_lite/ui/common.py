@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import pyqtgraph as pg
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox,
-                               QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QProgressBar,
-                               QPushButton, QSpinBox, QVBoxLayout, QWidget)
+import os
+
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QProgressBar, QPushButton, QSpinBox, QVBoxLayout,
+                               QWidget)
 
 from ..dsp.modem import (LINEAR, MODULATIONS, OFDM_CP_FRACTIONS, OFDM_FFT_SIZES,
                          OFDM_SUBCARRIER_MODS, ModemParams)
@@ -308,3 +311,45 @@ def stat_label(text: str = "-") -> QLabel:
     lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
     lbl.setStyleSheet("font-family: Consolas, monospace;")
     return lbl
+
+
+class FolderRow(QWidget):
+    """Output folder: editable path, Browse... and Open buttons."""
+
+    def __init__(self, default: str, tip: str = "Where recordings and decoded files are saved"):
+        super().__init__()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.edit = QLineEdit(default)
+        self.edit.setToolTip(tip)
+        browse = QPushButton("Browse...")
+        browse.clicked.connect(self._browse)
+        opn = QPushButton("Open")
+        opn.setToolTip("Open the folder in the file explorer")
+        opn.clicked.connect(self.open)
+        lay.addWidget(self.edit, 1)
+        lay.addWidget(browse)
+        lay.addWidget(opn)
+
+    def path(self) -> str:
+        return os.path.abspath(os.path.expanduser(self.edit.text().strip() or "."))
+
+    def _browse(self) -> None:
+        d = QFileDialog.getExistingDirectory(self, "Output folder", self.path())
+        if d:
+            self.edit.setText(d)
+
+    def open(self) -> None:
+        os.makedirs(self.path(), exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(self.path()))
+
+
+def max_size_spin(default_mb: int = 2048) -> QSpinBox:
+    s = QSpinBox()
+    s.setRange(1, 1_000_000)
+    s.setValue(default_mb)
+    s.setSingleStep(256)
+    s.setSuffix(" MB")
+    s.setToolTip("A raw recording stops by itself at this size (8 bytes per complex sample: "
+                 "1 MSPS = 8 MB/s)")
+    return s

@@ -10,6 +10,8 @@ __pycache__/
 # Runtime output
 received/
 *.cf32
+*.sigmf-data
+*.sigmf-meta
 
 # Editors / OS
 .vscode/
