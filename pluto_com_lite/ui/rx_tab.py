@@ -20,7 +20,7 @@ from .. import media
 from .. import recording as R
 from ..dsp import framing as fr
 from ..workers import FileDecodeWorker, RxSettings, RxWorker
-from .channel_panel import ChannelPanel
+from .channel_panel import ChannelStatus
 from .common import (FolderRow, IssuesView, LevelMeter, ModemParamsWidget, debounce,
                      labeled_check, max_size_spin, set_range_keep, spin, stat_label)
 
@@ -55,6 +55,8 @@ class RxTab(QWidget):
     def _build(self) -> None:
         left = QWidget()
         lv = QVBoxLayout(left)
+        self.channel_status = ChannelStatus(self.app)
+        lv.addWidget(self.channel_status)
         rf = QGroupBox("RF front-end (RX)")
         f = QFormLayout(rf)
         self.lo = spin(70, 6000, 433.92, 6, 0.1, "MHz", "RX local oscillator frequency")
@@ -87,9 +89,6 @@ class RxTab(QWidget):
         copy = QPushButton("Copy carrier / rate / modulation from TX tab")
         copy.clicked.connect(self.copy_from_tx)
         lv.addWidget(copy)
-        self.channel_panel = ChannelPanel(self.app, compact=True)
-        self.app.channel_panels.append(self.channel_panel)
-        lv.addWidget(self.channel_panel)
 
         self.issues_view = IssuesView()
         self.issues_view.applyFixes.connect(self.apply_fixes)
@@ -282,7 +281,7 @@ class RxTab(QWidget):
 
     # ------------------------------------------------------------- device
     def on_device_changed(self, radio) -> None:
-        self.channel_panel.on_device_changed(radio)
+        self.channel_status.on_device_changed(radio)
         if radio is None:
             self.stop()
         else:

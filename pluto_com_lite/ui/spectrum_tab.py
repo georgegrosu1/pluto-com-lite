@@ -15,7 +15,7 @@ from .. import limits as L
 from .. import recording as R
 from ..dsp import spectrum as sp
 from ..workers import SpectrumSettings, SpectrumWorker
-from .channel_panel import ChannelPanel
+from .channel_panel import ChannelStatus
 from .common import (FolderRow, IssuesView, debounce, labeled_check, max_size_spin,
                      set_range_keep, spin, stat_label)
 
@@ -79,6 +79,8 @@ class SpectrumTab(QWidget):
     def _build(self) -> None:
         left = QWidget()
         lv = QVBoxLayout(left)
+        self.channel_status = ChannelStatus(self.app)
+        lv.addWidget(self.channel_status)
 
         rg = QGroupBox("Frequency range")
         rf = QFormLayout(rg)
@@ -108,9 +110,6 @@ class SpectrumTab(QWidget):
         rf.addRow(self.center_tx)
         self._range_form = rf
         lv.addWidget(rg)
-        self.channel_panel = ChannelPanel(self.app)
-        self.app.channel_panels.append(self.channel_panel)
-        lv.addWidget(self.channel_panel)
 
         ag = QGroupBox("Acquisition")
         af = QFormLayout(ag)
@@ -376,7 +375,7 @@ class SpectrumTab(QWidget):
 
     # ------------------------------------------------------------- device
     def on_device_changed(self, radio) -> None:
-        self.channel_panel.on_device_changed(radio)
+        self.channel_status.on_device_changed(radio)
         if radio is None:
             self.stop()
         else:

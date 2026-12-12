@@ -11,9 +11,9 @@ from dataclasses import replace
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import (QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-                               QLineEdit, QPushButton, QVBoxLayout)
+                               QLineEdit, QPushButton, QVBoxLayout, QWidget)
 
 from .. import limits as L
 from ..dsp import fec as FEC
@@ -44,12 +44,11 @@ def _floats(text: str) -> tuple[float, ...]:
 
 
 class ChannelPanel(QGroupBox):
-    """Editor + live view of the simulated channel between the TX and RX antennas."""
+    """Editor of the simulated channel between the TX and RX antennas, with the theory
+    checks against the TX signal (the live views are in the Channel tab)."""
 
-    PLOT_PERIOD_MS = 100
-
-    def __init__(self, app, compact: bool = False):
-        super().__init__("Channel simulator (simulator mode)")
+    def __init__(self, app):
+        super().__init__("Channel settings")
         self.app = app
         self.model: ChannelModel = app.channel
         self.setToolTip("Propagation applied to the transmitted signal before it reaches the "
@@ -110,20 +109,6 @@ class ChannelPanel(QGroupBox):
         self.info.setWordWrap(True)
         self.info.setTextFormat(pg.QtCore.Qt.RichText)
         lay.addWidget(self.info)
-        self.plot = pg.PlotWidget()
-        self.plot.setMinimumHeight(120 if compact else 150)
-        self.plot.setMaximumHeight(170 if compact else 220)
-        self.plot.setLabel("left", "|H|", "dB")
-        self.plot.setLabel("bottom", "Offset", "Hz")
-        self.plot.showGrid(x=True, y=True, alpha=0.25)
-        self.plot.setYRange(-30, 10)
-        self.h_curve = self.plot.plot(pen=pg.mkPen("#ffd166", width=1.4))
-        self.band = pg.LinearRegionItem(movable=False, brush=pg.mkBrush(76, 194, 255, 30),
-                                        pen=pg.mkPen("#4cc2ff"))
-        self.plot.addItem(self.band)
-        self.plot.setTitle("Channel frequency response (now)", size="9pt")
-        lay.addWidget(self.plot)
-
         self._edit_later = debounce(self, 300, self._commit)
         for w in (self.fading, self.kind, self.profile):
             w.currentIndexChanged.connect(self._commit)
@@ -132,12 +117,7 @@ class ChannelPanel(QGroupBox):
         for w in (self.delays, self.gains):
             w.textEdited.connect(lambda *_: self._edit_later.start())
         self.model.changed.connect(self.show_cfg)
-        self._timer = QTimer(self)
-        self._timer.setInterval(self.PLOT_PERIOD_MS)
-        self._timer.timeout.connect(self._refresh_plot)
-        self._timer.start()
         self.show_cfg(self.model.cfg)
-        self.on_device_changed(None)
 
     # ------------------------------------------------------------ model <-> UI
     def show_cfg(self, c: ChannelConfig) -> None:
@@ -180,7 +160,6 @@ class ChannelPanel(QGroupBox):
         style = "" if custom else "color: #9aa3b2"
         self.delays.setStyleSheet(style)
         self.gains.setStyleSheet(style)
-        self.plot.setVisible(fades)
 
     def _commit(self) -> None:
         c = self.model.cfg
@@ -201,11 +180,6 @@ class ChannelPanel(QGroupBox):
                 self.delays.setStyleSheet("color: #ff6b6b")
         self.model.set(new)
         self._update_rows(new)
-        self.update_info()
-
-    # ----------------------------------------------------------------- device
-    def on_device_changed(self, radio) -> None:
-        self.setVisible(radio is not None and getattr(radio, "simulated", False))
         self.update_info()
 
     # ------------------------------------------------------------------- info
@@ -304,30 +278,36 @@ class ChannelPanel(QGroupBox):
         noise = -174 + NOISE_FIGURE_DB + 10 * np.log10(occ)
         return float(p_rx - noise)
 
-    # ------------------------------------------------------------------- plot
-    def _refresh_plot(self) -> None:
-        if not self.isVisible() or not self.plot.isVisible():
-            return
-        radio = self.app.radio
-        if radio is None or not getattr(radio, "simulated", False):
-            return
-        fs = radio.tx_fs or radio.sample_rate or 1e6
-        fader = radio.fader(fs)
-        if fader is None:
-            return
-        f, h = fader.frequency_response(radio.sample_time(), 256)
-        db = 20 * np.log10(np.abs(h) + 1e-6)
-        self.h_curve.setData(f, db)
-        self.plot.setXRange(-fs / 2, fs / 2, padding=0)
-        t = self._tx()
-        if t is not None and self.app.tx_tab.kind.currentText() == "Data packets":
-            occ = t["modem"].occupied_bw(fs)
-            self.band.setRegion((-occ / 2, occ / 2))
-            self.band.show()
-        else:
-            self.band.hide()
-        self.plot.setTitle(f"Channel |H(f)| now: mean {10 * np.log10(np.mean(np.abs(h) ** 2)):+.1f}"
-                           f" dB, spread {db.max() - db.min():.1f} dB", size="9pt")
+class ChannelStatus(QWidget):
+    """One line in the Receive / Spectrum analyzer tabs: the simulated channel in use,
+    with a button to the Channel tab (simulator mode only)."""
+
+    def __init__(self, app):
+        super().__init__()
+        self.app = app
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(6, 4, 6, 4)
+        self.setObjectName("channelStatus")
+        self.setStyleSheet("#channelStatus { background: #2a2416; border: 1px solid #6b4e16; "
+                           "border-radius: 4px; }")
+        self.label = QLabel()
+        self.label.setWordWrap(True)
+        edit = QPushButton("Edit…")
+        edit.setToolTip("Open the Channel tab")
+        edit.clicked.connect(app.show_channel_tab)
+        lay.addWidget(self.label, 1)
+        lay.addWidget(edit)
+        app.channel.changed.connect(self.update_info)
+        self.update_info()
+        self.on_device_changed(None)
+
+    def update_info(self, *_) -> None:
+        c = self.app.channel.cfg
+        self.label.setText(f"<b>Simulated channel:</b> {c.describe()} · path loss "
+                           f"{c.path_loss_db:g} dB · offset {c.cfo_hz / 1e3:+.3g} kHz")
+
+    def on_device_changed(self, radio) -> None:
+        self.setVisible(radio is not None and getattr(radio, "simulated", False))
 
 
 def _fmt_s(t: float) -> str:

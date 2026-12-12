@@ -1,6 +1,8 @@
 """Fading channel (GMEDS port of cognitive-aether): statistics against theory, streaming,
 frequency response, the simulator integration and links through fading."""
 
+import time
+
 import numpy as np
 import pytest
 from scipy import special
@@ -242,31 +244,46 @@ def test_ofdm_beats_single_carrier_in_frequency_selective_fading():
 
 
 # ---------------------------------------------------------------------- the UI
-def test_channel_panels_follow_the_model(qt_app, monkeypatch):
+def test_channel_tab_and_status_lines(qt_app, monkeypatch):
     from pluto_com_lite.ui import main_window as mw
     monkeypatch.setattr(mw, "scan_devices", lambda: [])
     win = mw.MainWindow(initial_uri="sim:")
     try:
+        tabs, ct = win.tabs, win.channel_tab
+        idx = tabs.indexOf(ct)
+        assert idx == 1 and not tabs.isTabVisible(idx)              # not connected: hidden
         win._auto_connect("sim:")
-        sp_panel, rx_panel = win.spectrum_tab.channel_panel, win.rx_tab.channel_panel
-        assert not sp_panel.isHidden() and not rx_panel.isHidden()   # simulator: shown
-        sp_panel.fading.setCurrentIndex(1)                           # Rayleigh
-        sp_panel.kind.setCurrentIndex(1)                             # selective
-        sp_panel.doppler.setValue(42)
+        assert tabs.isTabVisible(idx)                                # simulator: shown
+        statuses = (win.rx_tab.channel_status, win.spectrum_tab.channel_status)
+        assert all(not st.isHidden() for st in statuses)
+        panel = ct.panel
+        panel.fading.setCurrentIndex(1)                              # Rayleigh
+        panel.kind.setCurrentIndex(1)                                # selective
+        panel.doppler.setValue(42)
         cfg = win.channel.cfg
         assert cfg.fading == "rayleigh" and cfg.selective and cfg.doppler_hz == 42
         assert win.radio.channel == cfg                              # applied to the radio
-        assert rx_panel.doppler.value() == 42 and rx_panel.kind.currentIndex() == 1
-        rx_panel.profile.setCurrentText(CUSTOM)
-        rx_panel.delays.setText("0, 2000")
-        rx_panel.gains.setText("0, -3")
-        rx_panel._commit()
-        assert win.radio.channel.custom_delays_ns == (0.0, 2000.0)
+        assert all("Rayleigh frequency selective" in st.label.text() for st in statuses)
+        panel.profile.setCurrentText(CUSTOM)
+        panel.delays.setText("0, 2000")
+        panel.gains.setText("0, -3")
+        panel._commit()
         assert win.radio.channel.paths()[1].tolist() == [0.0, -3.0]
-        assert "Frequency selective" in rx_panel.info.text() or "flat" in rx_panel.info.text()
-        sp_panel._refresh_plot()
+        # Edit... opens the Channel tab
+        win.rx_tab.channel_status.findChildren(mw.QPushButton)[0].click()
+        assert tabs.currentWidget() is ct
+        # the views evolve on wall-clock time while nothing receives
+        ct.reset_views()
+        for _ in range(6):
+            ct.tick()
+            time.sleep(0.03)
+        rows = ct._wf[:6]
+        assert np.ptp(rows, axis=0).max() > 0.01                     # |H(f, t)| changes
+        assert np.isfinite(ct._gain[:6]).all()
+        assert "Frequency selective" in panel.info.text() or "flat" in panel.info.text()
         win.disconnect_device()
-        assert sp_panel.isHidden() and rx_panel.isHidden()           # no radio: hidden
+        assert not tabs.isTabVisible(idx)
+        assert all(st.isHidden() for st in statuses)
     finally:
         win.disconnect_device()
         win.deleteLater()

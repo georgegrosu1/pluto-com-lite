@@ -33,9 +33,9 @@ The screenshots below were taken in simulator mode (`run.bat --sim`).
 
 ![Spectrum analyzer, 2D view](docs/screenshots/spectrum_2d.png)
 
-**Channel simulator (simulator mode):** QPSK at 250 kBd through Rayleigh frequency-selective fading (3GPP ETU, 2 Hz Doppler). The spectrum shows the multipath notches, the waterfall shows them drift, and the panel shows the channel response |H(f)| and the theory checks.
+**Channel tab (simulator mode):** Rayleigh frequency-selective fading (3GPP ETU, 2 Hz Doppler) with a 250 kBd QPSK signal on air. The channel response |H(f)| with the signal's band, the path gains against the average profile, |H(f, t)| as a waterfall and the band-average fade depth over time.
 
-![Spectrum analyzer with the channel simulator](docs/screenshots/channel_sim.png)
+![Channel tab](docs/screenshots/channel_sim.png)
 
 **Device:** limits read from the hardware, status, loopback, XO correction and a summary of the theory.
 
@@ -46,8 +46,9 @@ The screenshots below were taken in simulator mode (`run.bat --sim`).
 | Tab | What it does |
 |---|---|
 | **Transmit** | Carrier, sample rate, RF filter, attenuation, digital peak level. Signals: **data packets** (a typed message, a text file, an image, a sound file or any file, see [Sending files](#sending-files)), CW tone, two-tone, band-limited noise, chirp. Mode: repeat forever (cyclic buffer) or send once (streamed). Shows a preview of the encoded file (image, playable audio), the waveform's spectrum and time trace, the payload size and airtime, the occupied bandwidth, PAPR and a rough output power. |
-| **Receive** | Live spectrum, time trace, constellation (PSK/QAM) or FM-discriminator trace (FSK), level meter with ADC-clip indicator, AGC gain, RSSI, USB throughput, carrier offset, SNR, frame counters, FEC in use and bits it corrected, progress of a file being received. Text, images (with a preview) and audio (with a Play button) are rebuilt; double-click a row to open the file. **Saves** the decoded files, the demodulated frames and the raw IQ, and decodes saved recordings (see [Saving to disk](#saving-to-disk)). Simulator mode: the same channel simulator panel. |
-| **Spectrum analyzer** | Start/stop or centre/span, presets. Spans wider than the instantaneous bandwidth are swept and stitched automatically. Settings: FFT size → RBW, window, averaging, live / average / max-hold traces, peak marker, auto scale. **2D** view: trace + waterfall. **3D** view: OpenGL surface (frequency × time × power). **Records the raw IQ** of every capture (SigMF, one capture segment per sweep step). **Centre on TX carrier** gives a gap-free waterfall of the transmitted signal. Simulator mode: **channel simulator** (see [Channel simulator](#channel-simulator-simulator-mode)). |
+| **Channel** | Simulator mode only. Sets the simulated channel (fading, delay profile, Doppler, path loss, frequency offset) and shows it live: |H(f)|, path gains, |H(f, t)| waterfall, fade depth over time, coherence time / bandwidth and checks against the TX signal (see [Channel simulator](#channel-simulator-simulator-mode)). |
+| **Receive** | Live spectrum, time trace, constellation (PSK/QAM) or FM-discriminator trace (FSK), level meter with ADC-clip indicator, AGC gain, RSSI, USB throughput, carrier offset, SNR, frame counters, FEC in use and bits it corrected, progress of a file being received. Text, images (with a preview) and audio (with a Play button) are rebuilt; double-click a row to open the file. **Saves** the decoded files, the demodulated frames and the raw IQ, and decodes saved recordings (see [Saving to disk](#saving-to-disk)). Simulator mode: a one-line summary of the channel with an *Edit…* button that opens the Channel tab. |
+| **Spectrum analyzer** | Start/stop or centre/span, presets. Spans wider than the instantaneous bandwidth are swept and stitched automatically. Settings: FFT size → RBW, window, averaging, live / average / max-hold traces, peak marker, auto scale. **2D** view: trace + waterfall. **3D** view: OpenGL surface (frequency × time × power). **Records the raw IQ** of every capture (SigMF, one capture segment per sweep step). **Centre on TX carrier** gives a gap-free waterfall of the transmitted signal. Simulator mode: the same channel summary line. |
 | **Device** | Model, firmware and limits read from the device, temperature, TX state, **loopback** (digital TX→RX for zero-emission testing), XO correction, a summary of the theory. |
 
 ## Sending files
@@ -106,8 +107,9 @@ The Receive and Spectrum analyzer tabs have a **Save to disk** group with an out
 ## Channel simulator (simulator mode)
 
 Without a Pluto (or with `run.bat --sim`) the transmitted waveform reaches the simulated receiver
-through a **fading channel**. It is set in the *Channel simulator* panel, which appears in the
-Spectrum analyzer and Receive tabs (both panels edit the same channel):
+through a **fading channel**. It is set in the **Channel** tab, which appears next to
+Transmit in simulator mode; the Spectrum analyzer and Receive tabs show a one-line summary of it
+with an *Edit…* button:
 
 | Setting | Options |
 |---|---|
@@ -129,8 +131,10 @@ per 65k-sample block at 1 MSPS and 42 ms per 1M-sample block at 20 MSPS (ETU, 9 
 along the way: the Rician direct-path term, the path-gain normalization and the sinusoid indices,
 and the interpolation taps now span the whole delay spread.
 
-The panel shows a live |H(f)| of the channel over the band (with the occupied band of the TX
-signal), the coherence time (0.423 / f_d), the rms delay spread and coherence bandwidth
+The Channel tab shows the channel live, also while nothing is transmitted: |H(f)| over the band
+(with the occupied band of the TX signal), the current gain of each path against the profile's
+average, |H(f, t)| as a 30 s waterfall and the band-average gain (fade depth) over time. It also
+shows the coherence time (0.423 / f_d), the rms delay spread and coherence bandwidth
 (1 / 5 τ_rms), the average SNR in the signal band, and checks against the TX signal: frames longer
 than the coherence time, a signal wider than the coherence bandwidth (single carrier: ISI; OFDM:
 fine while the longest delay fits in the cyclic prefix), f_d < fs / 10.
@@ -139,9 +143,11 @@ A typical session:
 
 1. **Transmit:** pick a text, image or sound file, its source encoding, FEC and modulation, then
    *Start TX*.
-2. **Spectrum analyzer:** *Centre on TX carrier*, *Run*. Set fading in the panel and watch the
-   signal evolve in the trace and waterfall; *Record raw IQ* saves the faded signal (SigMF).
-3. **Receive:** *Copy carrier / rate / modulation from TX tab*, choose what to save (raw IQ,
+2. **Channel:** choose the fading and delay profile; the checks say whether the signal will
+   suffer from it.
+3. **Spectrum analyzer:** *Centre on TX carrier*, *Run*, and watch the signal evolve in the
+   trace and waterfall; *Record raw IQ* saves the faded signal (SigMF).
+4. **Receive:** *Copy carrier / rate / modulation from TX tab*, choose what to save (raw IQ,
    demodulated frames, decoded files), *Start RX*. The constellation, SNR and frame counters
    show the effect of the channel.
 
@@ -210,7 +216,7 @@ FSK / QAM / OFDM, decoded files, offline decoding of a recording, the RX and spe
 tabs recording from the simulator), the fading channel (Rayleigh / Rician statistics, Jakes
 autocorrelation J0, Doppler band limits, K factor, path-gain normalization, block-split invariance
 of every filter path, exact static two-ray response, the simulator applying fading and path loss,
-links through Rician flat fading and OFDM vs single carrier in ETU, the channel panels), the theory
+links through Rician flat fading and OFDM vs single carrier in ETU, the Channel tab and summary lines), the theory
 checks, sweep planning, power normalization, coherent tones and the start-up rule (first Pluto found, else simulator mode, never an error dialog). Tested on the Pluto: all modulations in cyclic and send-once modes
 through **digital loopback** with no checksum failures at 100 % USB throughput; sweep freshness after
 retune; full 70 MHz – 6 GHz sweep; raw IQ + demodulated-frame recording through digital loopback
@@ -248,6 +254,6 @@ pluto_com_lite/
   dsp/fading.py      Rayleigh / Rician fading channel, flat and frequency selective (GMEDS,
                      port of cognitive-aether), streaming for the simulator
   dsp/signals.py     tones (coherent), noise, chirp
-  ui/                main window, tabs, channel simulator panel
+  ui/                main window, tabs (Channel tab: channel_tab.py, channel_panel.py)
 tests/               pytest suite
 ```

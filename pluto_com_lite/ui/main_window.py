@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QComboBox, QLabel, QMainWindow, QMessageBox, QPus
 from ..device import DeviceError, is_sim_uri, open_radio, scan_devices
 from ..limits import HwLimits
 from .channel_panel import ChannelModel
+from .channel_tab import ChannelTab
 from .device_tab import DeviceTab
 from .rx_tab import RxTab
 from .spectrum_tab import SpectrumTab
@@ -55,13 +56,18 @@ class MainWindow(QMainWindow):
 
         self.channel = ChannelModel()             # simulated propagation (simulator mode)
         self.channel.changed.connect(self._apply_channel)
-        self.channel_panels = []                  # ChannelPanels of the tabs
+        self.channel_views = []                   # refreshed when the TX settings change
         self.tabs = QTabWidget()
         self.tx_tab = TxTab(self)
+        self.channel_tab = ChannelTab(self)
+        self.channel_views.append(self.channel_tab)
         self.rx_tab = RxTab(self)
         self.spectrum_tab = SpectrumTab(self)
         self.device_tab = DeviceTab(self)
         self.tabs.addTab(self.tx_tab, "Transmit")
+        self.tabs.addTab(self.channel_tab, "Channel")
+        self.tabs.setTabToolTip(1, "Simulated propagation TX -> RX (simulator mode only)")
+        self.tabs.setTabVisible(1, False)
         self.tabs.addTab(self.rx_tab, "Receive")
         self.tabs.addTab(self.spectrum_tab, "Spectrum analyzer")
         self.tabs.addTab(self.device_tab, "Device")
@@ -100,8 +106,11 @@ class MainWindow(QMainWindow):
 
     def tx_settings_changed(self) -> None:
         """The TX waveform / settings changed: refresh what depends on them."""
-        for p in self.channel_panels:
-            p.update_info()
+        for v in self.channel_views:
+            v.update_info()
+
+    def show_channel_tab(self) -> None:
+        self.tabs.setCurrentWidget(self.channel_tab)
 
     def rx_running_fs(self) -> float | None:
         return self.rx_tab.running_fs() or self.spectrum_tab.running_fs()
@@ -188,9 +197,12 @@ class MainWindow(QMainWindow):
         self.conn_label.setText(f"  {info.get('Model', '?')}  ")
         self.conn_btn.setText("Disconnect")
         self.uri.setEnabled(False)
-        for tab in (self.tx_tab, self.rx_tab, self.spectrum_tab, self.device_tab):
+        for tab in (self.tx_tab, self.channel_tab, self.rx_tab, self.spectrum_tab,
+                    self.device_tab):
             tab.on_device_changed(radio)
         self.sim_mode = is_sim_uri(uri)
+        self.tabs.setTabVisible(self.tabs.indexOf(self.channel_tab),
+                                getattr(radio, "simulated", False))
         self.setWindowTitle(TITLE + ("  [SIMULATOR]" if self.sim_mode else ""))
         self.conn_label.setStyleSheet("background:#6b4e16; color:white; border-radius:4px"
                                       if self.sim_mode else "")
@@ -213,8 +225,10 @@ class MainWindow(QMainWindow):
         self.sim_mode = False
         self.setWindowTitle(TITLE)
         self.uri.setEnabled(True)
-        for tab in (self.tx_tab, self.rx_tab, self.spectrum_tab, self.device_tab):
+        for tab in (self.tx_tab, self.channel_tab, self.rx_tab, self.spectrum_tab,
+                    self.device_tab):
             tab.on_device_changed(None)
+        self.tabs.setTabVisible(self.tabs.indexOf(self.channel_tab), False)
         self._on_tx_state()
 
     def closeEvent(self, event) -> None:
