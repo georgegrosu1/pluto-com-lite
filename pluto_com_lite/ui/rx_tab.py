@@ -20,6 +20,7 @@ from .. import media
 from .. import recording as R
 from ..dsp import framing as fr
 from ..workers import FileDecodeWorker, RxSettings, RxWorker
+from .channel_panel import ChannelPanel
 from .common import (FolderRow, IssuesView, LevelMeter, ModemParamsWidget, debounce,
                      labeled_check, max_size_spin, set_range_keep, spin, stat_label)
 
@@ -86,6 +87,9 @@ class RxTab(QWidget):
         copy = QPushButton("Copy carrier / rate / modulation from TX tab")
         copy.clicked.connect(self.copy_from_tx)
         lv.addWidget(copy)
+        self.channel_panel = ChannelPanel(self.app, compact=True)
+        self.app.channel_panels.append(self.channel_panel)
+        lv.addWidget(self.channel_panel)
 
         self.issues_view = IssuesView()
         self.issues_view.applyFixes.connect(self.apply_fixes)
@@ -278,6 +282,7 @@ class RxTab(QWidget):
 
     # ------------------------------------------------------------- device
     def on_device_changed(self, radio) -> None:
+        self.channel_panel.on_device_changed(radio)
         if radio is None:
             self.stop()
         else:
@@ -452,7 +457,7 @@ class RxTab(QWidget):
             rec = self.worker.start_recording(
                 base, s.fs, desc, self._hw_name(),
                 {"rf_bandwidth": s.bw, "gain_mode": s.gain_mode, "gain_db": s.gain,
-                 "simulated": bool(self.app.sim_mode)},
+                 "simulated": bool(self.app.sim_mode), **self._sim_channel()},
                 self.rec_max.value() * 1024 ** 2)
         except OSError as exc:
             self.app.status(f"Cannot record: {exc}", error=True)
@@ -491,12 +496,21 @@ class RxTab(QWidget):
             self._raw_saved(w._rec_done, reason)
         self.app.status(reason)
 
+    def _sim_channel(self) -> dict:
+        """Simulated channel settings, stored with recordings made in simulator mode."""
+        radio = self.app.radio
+        if radio is None or not getattr(radio, "simulated", False):
+            return {}
+        return {"sim_channel": R._jsonable(radio.channel),
+                "sim_channel_summary": radio.channel.describe()}
+
     def _demod_meta(self, fs: float, lo: float | None, source: str) -> dict:
         p = self.modem.params()
         return {"source": source, "lo_hz": lo, "sample_rate": fs,
                 "modulation": mod_name(p), "modem": p,
                 "samples_per_symbol": None if p.is_ofdm else p.sps(fs),
-                "simulated": bool(self.app.sim_mode)}
+                "simulated": bool(self.app.sim_mode),
+                **(self._sim_channel() if source == "live RX" else {})}
 
     def _start_demod(self) -> None:
         if self.worker is None:

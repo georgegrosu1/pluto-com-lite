@@ -15,6 +15,7 @@ from .. import limits as L
 from .. import recording as R
 from ..dsp import spectrum as sp
 from ..workers import SpectrumSettings, SpectrumWorker
+from .channel_panel import ChannelPanel
 from .common import (FolderRow, IssuesView, debounce, labeled_check, max_size_spin,
                      set_range_keep, spin, stat_label)
 
@@ -99,8 +100,17 @@ class SpectrumTab(QWidget):
         rf.addRow("Stop", self.stop_f)
         rf.addRow("Center", self.center_f)
         rf.addRow("Span", self.span_f)
+        self.center_tx = QPushButton("Centre on TX carrier")
+        self.center_tx.setToolTip("Centre = TX carrier, span = 75 % of the TX sample rate: one "
+                                  "gap-free capture, so the waterfall shows how the transmitted "
+                                  "signal evolves (fading, notches, bursts)")
+        self.center_tx.clicked.connect(self.centre_on_tx)
+        rf.addRow(self.center_tx)
         self._range_form = rf
         lv.addWidget(rg)
+        self.channel_panel = ChannelPanel(self.app)
+        self.app.channel_panels.append(self.channel_panel)
+        lv.addWidget(self.channel_panel)
 
         ag = QGroupBox("Acquisition")
         af = QFormLayout(ag)
@@ -357,8 +367,16 @@ class SpectrumTab(QWidget):
         self.stop_f.setValue(val[1] / 1e6)
         self._in_preset = False
 
+    def centre_on_tx(self) -> None:
+        t = self.app.tx_tab.tx_settings()
+        self.mode_cs.setChecked(True)
+        self.span_f.setValue(0.75 * t["fs"] / 1e6)
+        self.center_f.setValue(t["lo"] / 1e6)
+        self.usable.setValue(max(self.usable.value(), 0.75))
+
     # ------------------------------------------------------------- device
     def on_device_changed(self, radio) -> None:
+        self.channel_panel.on_device_changed(radio)
         if radio is None:
             self.stop()
         else:
@@ -518,7 +536,8 @@ class SpectrumTab(QWidget):
                 f"{L.fmt_sps(s.fs)}; one capture segment per capture (sweep step)",
                 hw, {"start_hz": s.start, "stop_hz": s.stop, "rf_bandwidth": s.bw,
                      "fft_size": s.nfft, "window": s.window, "gain_mode": s.gain_mode,
-                     "gain_db": s.gain, "simulated": bool(self.app.sim_mode)},
+                     "gain_db": s.gain, "simulated": bool(self.app.sim_mode),
+                     **self.app.rx_tab._sim_channel()},
                 self.rec_max.value() * 1024 ** 2)
         except OSError as exc:
             self.app.status(f"Cannot record: {exc}", error=True)

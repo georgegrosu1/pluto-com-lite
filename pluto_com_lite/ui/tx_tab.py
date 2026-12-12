@@ -559,6 +559,9 @@ class TxTab(QWidget):
             self.bw.blockSignals(False)
         self.validate(issues)
         self._update_preview()
+        notify = getattr(self.app, "tx_settings_changed", None)
+        if notify is not None:
+            notify()
 
     def validate(self, extra: list[L.Issue] | None = None) -> list[L.Issue]:
         lim = self.app.limits

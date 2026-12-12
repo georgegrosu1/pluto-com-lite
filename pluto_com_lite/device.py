@@ -17,6 +17,7 @@ import time
 
 import numpy as np
 
+from .dsp.fading import ChannelConfig, FadingChannel, make_channel
 from .limits import HwLimits
 
 ADC_SCALE = 2048.0          # 12-bit signed ADC
@@ -361,15 +362,14 @@ _EMITTERS = [
 
 class SimulatedRadio(RadioBase):
     """Pluto-like simulator: environment emitters, thermal noise, ADC clipping and
-    quantization, AGC, and the TX waveform looped back to RX (with a carrier
-    frequency offset) when RX and TX are tuned close to each other."""
+    quantization, AGC, and the TX waveform received through a simulated channel
+    (fading, path loss, carrier frequency offset; see :mod:`dsp.fading`) when RX
+    and TX are tuned close to each other."""
 
     simulated = True
     NOISE_FIGURE = 5.0
     DBFS_OFFSET = -10.0         # dBFS = dBm + gain + offset
     TX_FULL_SCALE_DBM = 5.0     # CW at 0 dBFS, 0 dB attenuation
-    PATH_LOSS_DB = 45.0         # TX antenna -> RX antenna in the same room
-    CFO_HZ = 1234.0             # simulated oscillator mismatch
 
     def __init__(self) -> None:
         super().__init__()
@@ -392,6 +392,30 @@ class SimulatedRadio(RadioBase):
         self._tx_att = TX_ATT_OFF
         self._loopback = 0
         self._xo = 40_000_000
+        self.channel = ChannelConfig()
+        self._fader: FadingChannel | None = None
+        self._fader_key = None
+
+    # -------------------------------------------------------------- channel
+    def set_channel(self, cfg: ChannelConfig) -> None:
+        """Propagation TX -> RX (thread-safe: picked up by the next rx())."""
+        self.channel = cfg
+
+    def fader(self, fs: float | None = None) -> FadingChannel | None:
+        """The fading channel in use at this sample rate (None: no fading)."""
+        cfg, fs = self.channel, float(fs or self._fs)
+        key = (cfg, fs)
+        if key != self._fader_key:
+            try:
+                self._fader = make_channel(cfg, fs)
+            except ValueError:
+                self._fader = None
+            self._fader_key = key
+        return self._fader
+
+    def sample_time(self) -> int:
+        """Absolute sample counter of the simulated stream."""
+        return self._t
 
     def info(self) -> dict[str, str]:
         return {"Model": "Simulator (no hardware)", "Firmware": "-", "Serial": "-",
@@ -539,9 +563,13 @@ class SimulatedRadio(RadioBase):
                         spec[m] += np.sqrt(p * n * n / k / 2) * g
             x += np.fft.ifft(spec)
             if tx is not None and self.tx_lo is not None:
-                off = self.tx_lo + self.CFO_HZ - lo
+                ch = self.channel
+                off = self.tx_lo + ch.cfo_hz - lo
                 if abs(off) < fs:
-                    p_dbm = self.TX_FULL_SCALE_DBM + self._tx_att - self.PATH_LOSS_DB
+                    fader = self.fader(fs)
+                    if fader is not None:              # multipath / Doppler fading
+                        tx = fader.process(tx, self._t)
+                    p_dbm = self.TX_FULL_SCALE_DBM + self._tx_att - ch.path_loss_db
                     x += np.sqrt(10 ** (p_dbm / 10)) * tx * np.exp(2j * np.pi * off / fs * t)
             noise_dbm = -174 + 10 * np.log10(fs) + self.NOISE_FIGURE
             x += np.sqrt(10 ** (noise_dbm / 10) / 2) * (self._rng.standard_normal(n)

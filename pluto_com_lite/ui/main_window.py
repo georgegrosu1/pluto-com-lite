@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QComboBox, QLabel, QMainWindow, QMessageBox, QPus
 
 from ..device import DeviceError, is_sim_uri, open_radio, scan_devices
 from ..limits import HwLimits
+from .channel_panel import ChannelModel
 from .device_tab import DeviceTab
 from .rx_tab import RxTab
 from .spectrum_tab import SpectrumTab
@@ -52,6 +53,9 @@ class MainWindow(QMainWindow):
         self.conn_label = QLabel("  not connected  ")
         tb.addWidget(self.conn_label)
 
+        self.channel = ChannelModel()             # simulated propagation (simulator mode)
+        self.channel.changed.connect(self._apply_channel)
+        self.channel_panels = []                  # ChannelPanels of the tabs
         self.tabs = QTabWidget()
         self.tx_tab = TxTab(self)
         self.rx_tab = RxTab(self)
@@ -90,6 +94,15 @@ class MainWindow(QMainWindow):
                 self.status(f"Stopped {self.tabs.tabText(self.tabs.indexOf(tab))}: the receiver "
                             "is now used by another tab.")
 
+    def _apply_channel(self, cfg) -> None:
+        if self.radio is not None and getattr(self.radio, "simulated", False):
+            self.radio.set_channel(cfg)
+
+    def tx_settings_changed(self) -> None:
+        """The TX waveform / settings changed: refresh what depends on them."""
+        for p in self.channel_panels:
+            p.update_info()
+
     def rx_running_fs(self) -> float | None:
         return self.rx_tab.running_fs() or self.spectrum_tab.running_fs()
 
@@ -126,6 +139,8 @@ class MainWindow(QMainWindow):
 
     def _auto_connect(self, initial_uri: str | None) -> None:
         """Start-up: the requested device, else the first Pluto found, else the simulator."""
+        if self.radio is not None:            # already connected (by hand or a 2nd call)
+            return
         uri = initial_uri
         if uri is None and self._found_hw:
             uri = next((self.uri.itemText(i) for i in range(self.uri.count())
@@ -168,6 +183,7 @@ class MainWindow(QMainWindow):
             return str(exc) or type(exc).__name__
         QGuiApplication.restoreOverrideCursor()
         self.radio = radio
+        self._apply_channel(self.channel.cfg)
         info = radio.info()
         self.conn_label.setText(f"  {info.get('Model', '?')}  ")
         self.conn_btn.setText("Disconnect")

@@ -316,5 +316,9 @@ def test_spectrum_tab_records_single_sweep(qt_app, sim_window, tmp_path):
     assert _pump(qt_app, lambda: not sp_tab.is_running() and sp_tab.worker is None)
     assert not sp_tab.rec_btn.isChecked() and "Saved" in sp_tab.rec_label.text()
     (meta,) = [f for f in os.listdir(tmp_path) if f.endswith(".sigmf-meta")]
-    caps = json.load(open(tmp_path / meta))["captures"]
+    m = json.load(open(tmp_path / meta))
+    caps = m["captures"]
     assert len(caps) == caps[0]["pluto:steps"] >= 1
+    # simulator recordings carry the simulated channel
+    assert m["global"]["pluto:simulated"] is True
+    assert m["global"]["pluto:sim_channel"]["fading"] == "none"
