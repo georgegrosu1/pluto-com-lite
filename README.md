@@ -4,19 +4,61 @@ Desktop app (PySide6 + pyqtgraph) to **transmit**, **receive** and **analyze the
 ADALM-PLUTO. Every setting is checked live against sampling and transmission theory. Errors block
 Start, and most come with a one-click fix.
 
-```
-run.bat                          # first Pluto found (USB); none attached -> simulator mode
-run.bat --sim                    # simulator mode, even with a Pluto attached
-run.bat --uri ip:192.168.2.1     # a given device; if it cannot be opened -> simulator mode
-run.bat --reset-settings         # forget the saved settings, start with the defaults
-```
-
-`run.bat` is the only entry point. On the first start it also sets up the environment (see
-[Setup](#setup)). When no Pluto is found the app opens straight in **simulator mode**: the
-window title shows `[SIMULATOR]` and the device label is highlighted. To switch to the
-hardware later, plug in the Pluto, then **Disconnect → Scan → Connect**.
-
 ![Spectrum analyzer, 3D view of the 2.4 GHz ISM band](docs/screenshots/spectrum_3d.png)
+
+## Setup
+
+The app runs on Windows 10 / 11. It needs no hardware to try out: without a Pluto it opens in
+**simulator mode**. Steps 2 and 3 are only needed to use an ADALM-PLUTO.
+
+1. **Get the code.** Clone the repository, or download it as a ZIP from GitHub and extract it:
+
+   ```
+   git clone https://github.com/georgegrosu1/pluto-com-lite.git
+   cd pluto-com-lite
+   ```
+
+2. **Hardware only: install [Miniconda](https://docs.conda.io/en/latest/miniconda.html)** with
+   the default options. `run.bat` uses it once, to install the libiio 0.25 library (the driver
+   layer the app uses to talk to the Pluto) into the project's `.libiio` folder. It finds conda
+   on the `PATH` or in the default install folders (`%USERPROFILE%\miniconda3`,
+   `C:\ProgramData\miniconda3`, or the same for Anaconda).
+
+3. **Hardware only: connect the Pluto** with its USB cable. It shows up as a USB drive and as a
+   network adapter (`192.168.2.1`). If Windows does not recognise it, install the
+   [PlutoSDR USB drivers](https://github.com/analogdevicesinc/plutosdr-m2k-drivers-win/releases)
+   from Analog Devices and plug it in again.
+
+4. **Run `run.bat`**: double-click it, or start it from a terminal in the project folder. The
+   first start needs an internet connection and takes a few minutes. It:
+   * installs [uv](https://docs.astral.sh/uv/) if it is missing (official installer, into
+     `%USERPROFILE%\.local\bin`);
+   * runs `uv sync`: uv downloads Python 3.12 if needed and installs the pinned packages into
+     `.venv`;
+   * installs libiio 0.25 into `.libiio` if conda was found (step 2).
+
+5. **The app opens.** With a Pluto attached it connects to it. Without one it opens in simulator
+   mode: the window title shows `[SIMULATOR]` and the device label is highlighted. To switch to a
+   Pluto plugged in later: **Disconnect → Scan → Connect**.
+
+6. **Next time**, just run `run.bat` again (it starts in seconds). Options:
+
+   ```
+   run.bat                          # first Pluto found (USB); none attached -> simulator mode
+   run.bat --sim                    # simulator mode, even with a Pluto attached
+   run.bat --uri ip:192.168.2.1     # a given device; if it cannot be opened -> simulator mode
+   run.bat --reset-settings         # forget the saved settings, start with the defaults
+   ```
+
+**If something goes wrong**
+
+| Message or problem | What to do |
+|---|---|
+| `libiio was not installed: the app will run in simulator mode only` | Install Miniconda (step 2), delete `.libiio\nolibiio` and run `run.bat` again. Or install libiio by hand: `conda create -p .libiio -c conda-forge libiio=0.25` |
+| `uv could not be installed` | Install uv by hand ([instructions](https://docs.astral.sh/uv/getting-started/installation/)), then run `run.bat` again. |
+| `Setup failed` | Delete the `.venv` folder and run `run.bat` again. |
+| The Pluto is not found (simulator mode although it is plugged in) | Check that it shows up as a USB drive; install the USB drivers (step 3); then **Disconnect → Scan → Connect**, or try `run.bat --uri ip:192.168.2.1`. |
+| TX hangs with "Resource busy" | Use libiio **0.25** (what `run.bat` installs), not 1.0: with the Pluto's older firmware, libiio 1.0 over USB left the TX DMA stuck until the Pluto was rebooted. |
 
 ## Screenshots
 
@@ -198,23 +240,12 @@ closes again when all is clear. Click the summary to open or close it.
 | Sweeps: manual gain recommended; stale DMA blocks are flushed after every retune | Comparable levels between sweep segments |
 | Notes below 600 MHz and outside the AD9363 datasheet range | Mixer harmonic responses; no preselector |
 
-## Setup
+## Development
 
 The project is managed with [uv](https://docs.astral.sh/uv/): dependencies are declared in
-`pyproject.toml` and pinned in `uv.lock`, and `.python-version` selects Python 3.12.
-
-Run `run.bat`. On the first start it:
-
-1. installs uv if it is missing (official installer, into `%USERPROFILE%\.local\bin`);
-2. runs `uv sync`: uv downloads Python 3.12 if needed and installs the locked packages into
-   `.venv`;
-3. if conda is found, installs libiio into `.libiio` (`libiio.dll`, found by
-   `pluto_com_lite/iio_loader.py`). Without conda the app still runs, in simulator mode only.
-   To add the hardware support later:
-   `conda create -p .libiio -c conda-forge libiio=0.25`.
-
-After that `run.bat` starts the app with `uv run pluto-com-lite`, which also brings `.venv` back in
-line with `uv.lock` whenever the dependencies change. Without `run.bat`:
+`pyproject.toml` and pinned in `uv.lock`, and `.python-version` selects Python 3.12. `run.bat`
+starts the app with `uv run pluto-com-lite`, which also brings `.venv` back in line with
+`uv.lock` whenever the dependencies change. Without `run.bat`:
 
 ```
 uv sync                          # create / update .venv
@@ -222,8 +253,8 @@ uv run pluto-com-lite --sim      # start the app (same options as run.bat)
 uv add <package>                 # add a dependency (updates pyproject.toml and uv.lock)
 ```
 
-Use the **libiio 0.25** stack. With the Pluto's older firmware daemon (iiod 0.18), libiio 1.0 over USB
-left the TX DMA stuck ("Resource busy") and needed a Pluto reboot.
+libiio (`libiio.dll`) is found by `pluto_com_lite/iio_loader.py`: in `.libiio`, in the folder
+named by the `LIBIIO_DIR` environment variable, or on the `PATH`.
 
 ## Tests
 
