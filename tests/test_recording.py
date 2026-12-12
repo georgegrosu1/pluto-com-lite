@@ -261,19 +261,6 @@ def _pump(qt_app, cond, timeout=10.0):
     return cond()
 
 
-@pytest.fixture
-def sim_window(qt_app, monkeypatch, tmp_path):
-    from pluto_com_lite.ui import main_window as mw
-    monkeypatch.setattr(mw, "scan_devices", lambda: [])
-    win = mw.MainWindow(initial_uri="sim:")
-    win._auto_connect("sim:")
-    for tab in (win.rx_tab, win.spectrum_tab):
-        tab.out_dir.edit.setText(str(tmp_path))
-    yield win
-    win.disconnect_device()
-    win.deleteLater()
-
-
 def test_rx_tab_saves_raw_demod_and_decoded(qt_app, sim_window, tmp_path):
     win = sim_window
     tx, rx = win.tx_tab, win.rx_tab

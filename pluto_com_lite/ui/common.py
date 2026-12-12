@@ -8,9 +8,9 @@ import os
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
-                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QProgressBar, QPushButton, QSpinBox, QVBoxLayout,
-                               QWidget)
+                               QFrame, QGroupBox, QHBoxLayout, QLabel, QLayout, QLineEdit,
+                               QListWidget, QListWidgetItem, QProgressBar, QPushButton, QSpinBox,
+                               QVBoxLayout, QWidget)
 
 from ..dsp.modem import (LINEAR, MODULATIONS, OFDM_CP_FRACTIONS, OFDM_FFT_SIZES,
                          OFDM_SUBCARRIER_MODS, ModemParams)
@@ -45,6 +45,27 @@ def set_range_keep(s: QDoubleSpinBox, minimum: float, maximum: float) -> None:
     s.setRange(minimum, maximum)
     s.setValue(min(max(v, minimum), maximum))
     s.blockSignals(False)
+
+
+def with_actions(scroll: QWidget, *items) -> QWidget:
+    """A settings column: `scroll` on top, `items` (widgets or layouts) pinned below it.
+
+    The action bar stays on screen however long the settings get."""
+    col = QWidget()
+    v = QVBoxLayout(col)
+    v.setContentsMargins(0, 0, 0, 0)
+    v.setSpacing(0)
+    v.addWidget(scroll, 1)
+    bar = QFrame()
+    bar.setObjectName("actionBar")
+    bar.setStyleSheet("#actionBar { border-top: 1px solid #3a3f4b; background: #1b1e24; }")
+    bv = QVBoxLayout(bar)
+    bv.setContentsMargins(8, 6, 8, 6)
+    for it in items:
+        (bv.addLayout if isinstance(it, QLayout) else bv.addWidget)(it)
+    v.addWidget(bar)
+    col.action_bar = bar
+    return col
 
 
 def debounce(parent: QWidget, ms: int, slot) -> QTimer:

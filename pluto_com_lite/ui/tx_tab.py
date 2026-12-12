@@ -26,7 +26,7 @@ from ..dsp import spectrum as sp
 from ..dsp.modem import make_modulator
 from ..workers import TxStreamWorker
 from .common import (IssuesView, ModemParamsWidget, debounce, labeled_check, set_range_keep,
-                     spin, stat_label)
+                     spin, stat_label, with_actions)
 
 SIGNALS = ("Data packets", "CW tone", "Two-tone", "Band-limited noise", "Linear chirp")
 APPROX_FULL_SCALE_DBM = 5.0     # rough Pluto CW output at 0 dBFS / 0 dB attenuation
@@ -299,10 +299,8 @@ class TxTab(QWidget):
         self.stop_btn.clicked.connect(self.stop)
         btns.addWidget(self.start_btn)
         btns.addWidget(self.stop_btn)
-        lv.addLayout(btns)
         self.status = QLabel("TX idle")
         self.status.setWordWrap(True)
-        lv.addWidget(self.status)
         lv.addStretch(1)
 
         scroll = QScrollArea()
@@ -337,7 +335,7 @@ class TxTab(QWidget):
 
         root = QHBoxLayout(self)
         split = QSplitter(Qt.Horizontal)
-        split.addWidget(scroll)
+        split.addWidget(with_actions(scroll, btns, self.status))
         split.addWidget(right)
         split.setSizes([460, 900])
         root.addWidget(split)

@@ -17,7 +17,7 @@ from ..dsp import spectrum as sp
 from ..workers import SpectrumSettings, SpectrumWorker
 from .channel_panel import ChannelStatus
 from .common import (FolderRow, IssuesView, debounce, labeled_check, max_size_spin,
-                     set_range_keep, spin, stat_label)
+                     set_range_keep, spin, stat_label, with_actions)
 
 PRESETS = {
     "Custom": None,
@@ -214,10 +214,8 @@ class SpectrumTab(QWidget):
         self.stop_btn.clicked.connect(self.stop)
         for b in (self.run_btn, self.single_btn, self.stop_btn):
             btns.addWidget(b)
-        lv.addLayout(btns)
         self.progress = QProgressBar()
         self.progress.setFormat("sweep %v / %m")
-        lv.addWidget(self.progress)
         self.info = QLabel("")
         self.info.setWordWrap(True)
         lv.addWidget(self.info)
@@ -226,8 +224,7 @@ class SpectrumTab(QWidget):
         sf = QFormLayout(save)
         self.out_dir = FolderRow(R.DEFAULT_DIR, "Where raw IQ recordings are saved")
         sf.addRow("Folder", self.out_dir)
-        rec = QHBoxLayout()
-        self.rec_btn = QPushButton("⏺  Record raw IQ")
+        self.rec_btn = QPushButton("⏺  Record")
         self.rec_btn.setCheckable(True)
         self.rec_btn.setStyleSheet("QPushButton:checked { background: #8b1d1d; color: white; "
                                    "font-weight: bold; }")
@@ -238,14 +235,11 @@ class SpectrumTab(QWidget):
             "to record from the first capture (Single sweep: exactly one sweep).")
         self.rec_btn.toggled.connect(self.toggle_record)
         self.rec_max = max_size_spin()
-        rec.addWidget(self.rec_btn, 1)
-        rec.addWidget(QLabel("max"))
-        rec.addWidget(self.rec_max)
-        sf.addRow(rec)
+        sf.addRow("Raw IQ max size", self.rec_max)
+        btns.addWidget(self.rec_btn)
         self.rec_label = QLabel("")
         self.rec_label.setWordWrap(True)
         self.rec_label.setStyleSheet("color: #9aa3b2")
-        sf.addRow(self.rec_label)
         lv.addWidget(save)
         lv.addStretch(1)
         scroll = QScrollArea()
@@ -293,7 +287,7 @@ class SpectrumTab(QWidget):
 
         root = QHBoxLayout(self)
         split = QSplitter(Qt.Horizontal)
-        split.addWidget(scroll)
+        split.addWidget(with_actions(scroll, btns, self.progress, self.rec_label))
         split.addWidget(right)
         split.setSizes([420, 1000])
         root.addWidget(split)
@@ -391,6 +385,7 @@ class SpectrumTab(QWidget):
         self.single_btn.setEnabled(not on and ok)
         self.stop_btn.setEnabled(on)
         self.rec_btn.setEnabled(on or self.app.radio is not None)
+        self.progress.setVisible(on and getattr(self, "_multi_step", False))
 
     def is_running(self) -> bool:
         return self.worker is not None and self.worker.isRunning()
@@ -452,7 +447,12 @@ class SpectrumTab(QWidget):
         pts = int(round((s.stop - s.start) / (s.fs / s.nfft)))
         self.info.setText(f"{plan.n_steps} step(s) of {L.fmt_hz(plan.step_bw if not plan.single else s.fs)}"
                           f", {pts} frequency points, RBW {L.fmt_hz(rbw)}")
-        self.progress.setVisible(plan.n_steps > 1)
+        self._multi_step = plan.n_steps > 1
+        if self.live is None:                    # nothing measured yet: show the chosen band
+            lo, hi = self._levels()
+            self.p_spec.setXRange(s.start, s.stop, padding=0)
+            self.p_spec.setYRange(lo, hi, padding=0)
+            self.p_wf.setYRange(0, self.history.value(), padding=0)
         self.issues = issues
         self.issues_view.set_issues(issues)
         self._set_running(self.is_running())

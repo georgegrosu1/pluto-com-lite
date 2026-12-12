@@ -22,7 +22,8 @@ from ..dsp import framing as fr
 from ..workers import FileDecodeWorker, RxSettings, RxWorker
 from .channel_panel import ChannelStatus
 from .common import (FolderRow, IssuesView, LevelMeter, ModemParamsWidget, debounce,
-                     labeled_check, max_size_spin, set_range_keep, spin, stat_label)
+                     labeled_check, max_size_spin, set_range_keep, spin, stat_label,
+                     with_actions)
 
 RECEIVED_DIR = R.DEFAULT_DIR
 BUFFER_SIZES = [1 << k for k in range(12, 21)]
@@ -102,7 +103,6 @@ class RxTab(QWidget):
         self.stop_btn.clicked.connect(self.stop)
         btns.addWidget(self.start_btn)
         btns.addWidget(self.stop_btn)
-        lv.addLayout(btns)
 
         save = QGroupBox("Save to disk")
         sf = QFormLayout(save)
@@ -119,7 +119,6 @@ class RxTab(QWidget):
             "(frames.csv: CRC, header, SNR, CFO, ...) and the receiver settings (meta.json)")
         sf.addRow(self.save_decoded)
         sf.addRow(self.save_demod)
-        rec = QHBoxLayout()
         self.rec_btn = QPushButton("⏺  Record raw IQ")
         self.rec_btn.setCheckable(True)
         self.rec_btn.setStyleSheet("QPushButton:checked { background: #8b1d1d; color: white; "
@@ -130,14 +129,11 @@ class RxTab(QWidget):
             "Press it before Start RX to record from the first sample.")
         self.rec_btn.toggled.connect(self.toggle_record)
         self.rec_max = max_size_spin()
-        rec.addWidget(self.rec_btn, 1)
-        rec.addWidget(QLabel("max"))
-        rec.addWidget(self.rec_max)
-        sf.addRow(rec)
+        sf.addRow("Raw IQ max size", self.rec_max)
+        btns.addWidget(self.rec_btn)
         self.rec_label = QLabel("")
         self.rec_label.setWordWrap(True)
         self.rec_label.setStyleSheet("color: #9aa3b2")
-        sf.addRow(self.rec_label)
         self.decode_btn = QPushButton("Decode a recording...")
         self.decode_btn.setToolTip(
             "Demodulate and decode a saved recording (SigMF, or raw .cf32 at the sample rate "
@@ -263,7 +259,7 @@ class RxTab(QWidget):
 
         root = QHBoxLayout(self)
         split = QSplitter(Qt.Horizontal)
-        split.addWidget(scroll)
+        split.addWidget(with_actions(scroll, btns, self.rec_label))
         split.addWidget(right)
         split.setSizes([440, 950])
         root.addWidget(split)
