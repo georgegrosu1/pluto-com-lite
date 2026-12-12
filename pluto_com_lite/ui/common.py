@@ -320,6 +320,14 @@ class ModemParamsWidget(QGroupBox):
         self._update_visibility()
         self.changed.emit()
 
+    def lock_waveform(self, locked: bool, tip: str = "") -> None:
+        """Lock the fields that describe the waveform (set by the transmitter); the
+        receiver-only fields (max frequency offset, sync threshold) stay editable."""
+        for w in (self.mod, self.rate, self.rolloff, self.h, self.bt, self.nfft, self.cp,
+                  self.used, self.pilot_sp, self.sub_mod):
+            w.setEnabled(not locked)
+        self.setToolTip(tip if locked else "")
+
     def params(self) -> ModemParams:
         return ModemParams(modulation=self.mod.currentText(), symbol_rate=self.rate.value() * 1e3,
                            rolloff=self.rolloff.value(), mod_index=self.h.value(),

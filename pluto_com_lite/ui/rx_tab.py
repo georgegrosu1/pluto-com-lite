@@ -43,7 +43,7 @@ class RxTab(QWidget):
     decoding_changed = Signal(bool)              # a recording is being decoded (File menu)
 
     PERSIST = ("lo", "fs", "bw_auto", "bw", "gain_mode", "gain", "buf", "demod_on", "modem",
-               "save_decoded", "save_demod", "rec_max")   # ui/persist.py, in restore order
+               "save_decoded", "save_demod", "rec_max", "follow_tx")   # ui/persist.py, in restore order
 
     def __init__(self, app):
         super().__init__()
@@ -94,9 +94,18 @@ class RxTab(QWidget):
         lv.addWidget(self.demod_on)
         self.modem = ModemParamsWidget("Packet demodulator", rx=True)
         lv.addWidget(self.modem)
-        copy = QPushButton("Copy carrier / rate / modulation from TX tab")
-        copy.clicked.connect(self.copy_from_tx)
-        lv.addWidget(copy)
+        follow_row = QHBoxLayout()
+        self.follow_tx = labeled_check(
+            "Follow the Transmit tab", True,
+            "Simulator mode: the carrier, sample rate and modulation always match the "
+            "Transmit tab (they are locked here). Untick to set them by hand.")
+        self.copy_btn = QPushButton("Copy carrier / rate / modulation from TX tab")
+        self.copy_btn.clicked.connect(self.copy_from_tx)
+        follow_row.addWidget(self.follow_tx)
+        follow_row.addWidget(self.copy_btn, 1)
+        lv.insertLayout(1, follow_row)            # at the top: it locks the fields below
+        self.follow_tx.toggled.connect(lambda *_: self._apply_follow())
+        self.app.tx_tab.settings_changed.connect(self._tx_changed)
 
         self.issues_view = IssuesView()
         self.issues_view.applyFixes.connect(self.apply_fixes)
@@ -293,6 +302,7 @@ class RxTab(QWidget):
             self.gain_mode.addItems(list(lim.gain_modes))
             self.gain_mode.setCurrentText(cur if cur in lim.gain_modes else "manual")
             self.gain_mode.blockSignals(False)
+        self._apply_follow()
         self.validate()
 
     def _set_running(self, on: bool) -> None:
@@ -377,15 +387,45 @@ class RxTab(QWidget):
             self.gain_mode.setCurrentText(fixes["gain_mode"])
         self.modem.apply_fixes(fixes)
 
+    def following_tx(self) -> bool:
+        """Simulator mode with 'Follow the Transmit tab' ticked."""
+        radio = self.app.radio
+        return (self.follow_tx.isChecked() and radio is not None
+                and getattr(radio, "simulated", False))
+
+    def _apply_follow(self) -> None:
+        on = self.following_tx()
+        radio = self.app.radio
+        self.follow_tx.setVisible(radio is not None and getattr(radio, "simulated", False))
+        self.copy_btn.setVisible(not on)
+        why = "Set by the Transmit tab (untick 'Follow the Transmit tab' to change it here)"
+        for w in (self.lo, self.fs):
+            if not hasattr(w, "own_tip"):
+                w.own_tip = w.toolTip()
+            w.setEnabled(not on)
+            w.setToolTip(why if on else w.own_tip)
+        self.modem.lock_waveform(on, why)
+        if on:
+            self._sync_from_tx()
+
+    def _tx_changed(self) -> None:
+        if self.following_tx():
+            self._sync_from_tx()
+
     def copy_from_tx(self) -> None:
+        """Copy carrier, sample rate and modulation from the Transmit tab, decode packets."""
+        self._sync_from_tx()
+        self.demod_on.setChecked(True)
+
+    def _sync_from_tx(self) -> None:
         t = self.app.tx_tab.tx_settings()
         self.lo.setValue(t["lo"] / 1e6)
         self.fs.setValue(t["fs"] / 1e6)
         p = t["modem"]
         p.max_cfo = self.modem.params().max_cfo
         p.threshold = self.modem.params().threshold
-        self.modem.set_params(p)
-        self.demod_on.setChecked(True)
+        if p != self.modem.params():
+            self.modem.set_params(p)
 
     def _update_region(self) -> None:
         s = self.settings()

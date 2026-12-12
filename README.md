@@ -66,8 +66,10 @@ Every transmission goes through four configurable stages, set in the Transmit ta
 The file is wrapped in a small container (type, codec, name, sizes), so the receiver rebuilds
 it without any settings of its own: images are saved as JPEG / WebP / PNG and sound as a
 16-bit WAV file. The frame header carries the FEC choice and is always Golay-protected, so
-the receiver only needs to match the modulation and symbol rate (use **Copy carrier / rate /
-modulation from TX tab**). Files up to about 15 MB can be fragmented (65535 frames of 240
+the receiver only needs to match the modulation and symbol rate. In simulator mode the Receive
+tab does that by itself (**Follow the Transmit tab**, on by default: carrier, sample rate and
+modulation are locked to the Transmit tab's); untick it, or with a Pluto, use **Copy carrier /
+rate / modulation from TX tab**. Files up to about 15 MB can be fragmented (65535 frames of 240
 bytes), but the generated waveform is limited to 16.8 M samples, so in practice the source
 encoding settings decide how much fits.
 
@@ -151,8 +153,8 @@ A typical session:
    suffer from it.
 3. **Spectrum analyzer:** *Centre on TX carrier*, *Run*, and watch the signal evolve in the
    trace and waterfall; *Record raw IQ* saves the faded signal (SigMF).
-4. **Receive:** *Copy carrier / rate / modulation from TX tab*, choose what to save (raw IQ,
-   demodulated frames, decoded files), *Start RX*. The constellation, SNR and frame counters
+4. **Receive:** already set to the transmitted signal (*Follow the Transmit tab*); choose what
+   to save (raw IQ, demodulated frames, decoded files), *Start RX*. The constellation, SNR and frame counters
    show the effect of the channel.
 
 Recordings made in simulator mode store the channel settings in their metadata
@@ -224,7 +226,7 @@ FSK / QAM / OFDM, decoded files, offline decoding of a recording, the RX and spe
 tabs recording from the simulator), the fading channel (Rayleigh / Rician statistics, Jakes
 autocorrelation J0, Doppler band limits, K factor, path-gain normalization, block-split invariance
 of every filter path, exact static two-ray response, the simulator applying fading and path loss,
-links through Rician flat fading and OFDM vs single carrier in ETU, the Channel tab and summary lines), the UI (action buttons always on screen, the Checks box opening and closing, the folded analyzer settings, one output folder for every tab, the File menu, settings restored in the next session, bad or stale saved values ignored), the theory
+links through Rician flat fading and OFDM vs single carrier in ETU, the Channel tab and summary lines), the UI (action buttons always on screen, the Checks box opening and closing, the folded analyzer settings, one output folder for every tab, the File menu, the Receive tab following the Transmit tab, settings restored in the next session, bad or stale saved values ignored), the theory
 checks, sweep planning, power normalization, coherent tones and the start-up rule (first Pluto found, else simulator mode, never an error dialog). Tested on the Pluto: all modulations in cyclic and send-once modes
 through **digital loopback** with no checksum failures at 100 % USB throughput; sweep freshness after
 retune; full 70 MHz – 6 GHz sweep; raw IQ + demodulated-frame recording through digital loopback

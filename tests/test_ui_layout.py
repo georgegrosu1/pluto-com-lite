@@ -318,3 +318,44 @@ def test_file_menu(qt_app, monkeypatch, sim_window, tmp_path, isolated_settings)
     win.close()
     from pluto_com_lite.ui import persist as P
     assert P.store().allKeys() == []
+
+
+def test_receive_tab_follows_the_transmit_tab_in_simulator_mode(qt_app, sim_window):
+    from pluto_com_lite.dsp.modem import ModemParams
+    win = sim_window
+    win.show()
+    tx, rx = win.tx_tab, win.rx_tab
+    win.tabs.setCurrentWidget(rx)
+    assert rx.follow_tx.isChecked() and rx.follow_tx.isVisible() and rx.following_tx()
+    assert rx.copy_btn.isHidden()
+    assert not rx.lo.isEnabled() and not rx.fs.isEnabled() and not rx.modem.mod.isEnabled()
+    assert rx.modem.max_cfo.isEnabled() and rx.modem.thr.isEnabled()    # receiver-only
+
+    rx.modem.max_cfo.setValue(35)
+    rx.demod_on.setChecked(False)
+    tx.lo.setValue(868.1)
+    tx.fs.setValue(2.0)
+    tx.modem.set_params(ModemParams("OFDM", 100e3, ofdm_nfft=128, ofdm_used=96))
+    qt_app.processEvents()
+    assert rx.lo.value() == pytest.approx(868.1) and rx.fs.value() == pytest.approx(2.0)
+    p = rx.modem.params()
+    assert (p.modulation, p.ofdm_nfft, p.ofdm_used) == ("OFDM", 128, 96)
+    assert p.max_cfo == pytest.approx(35e3)             # kept: set on the receiver side
+    assert not rx.demod_on.isChecked()                  # following does not touch it
+
+    rx.follow_tx.setChecked(False)                      # by hand again
+    assert rx.lo.isEnabled() and rx.modem.mod.isEnabled() and rx.copy_btn.isVisible()
+    assert rx.lo.toolTip() == "RX local oscillator frequency"
+    tx.lo.setValue(433.5)
+    qt_app.processEvents()
+    assert rx.lo.value() == pytest.approx(868.1)
+    rx.copy_btn.click()                                 # one-off copy still there
+    assert rx.lo.value() == pytest.approx(433.5) and rx.demod_on.isChecked()
+
+    rx.follow_tx.setChecked(True)
+    win.radio.simulated = False                         # with a Pluto: no following
+    rx.on_device_changed(win.radio)
+    assert rx.follow_tx.isHidden() and not rx.following_tx()
+    assert rx.lo.isEnabled() and rx.copy_btn.isVisible()
+    win.radio.simulated = True
+    win.hide()

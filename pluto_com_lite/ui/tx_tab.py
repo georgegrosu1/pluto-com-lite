@@ -8,7 +8,7 @@ import tempfile
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QGuiApplication, QPixmap
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
                                QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
@@ -46,6 +46,7 @@ FILE_FILTER = ("All supported (*.txt *.md *.csv *.json *.log *.xml *.html *.jpg 
 
 
 class TxTab(QWidget):
+    settings_changed = Signal()                  # any TX setting (before regenerating)
     PERSIST = PERSIST
 
     @staticmethod
@@ -402,6 +403,7 @@ class TxTab(QWidget):
 
     def _changed(self) -> None:
         self._regen.start()
+        self.settings_changed.emit()
 
     def encode_settings(self) -> media.EncodeSettings:
         mtype = self._file_media_type()
