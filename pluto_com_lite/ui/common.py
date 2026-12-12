@@ -6,11 +6,11 @@ import pyqtgraph as pg
 import os
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                                QFrame, QGroupBox, QHBoxLayout, QLabel, QLayout, QLineEdit,
-                               QListWidget, QListWidgetItem, QProgressBar, QPushButton, QSpinBox,
-                               QVBoxLayout, QWidget)
+                               QProgressBar, QPushButton, QSpinBox,
+                               QToolButton, QVBoxLayout, QWidget)
 
 from ..dsp.modem import (LINEAR, MODULATIONS, OFDM_CP_FRACTIONS, OFDM_FFT_SIZES,
                          OFDM_SUBCARRIER_MODS, ModemParams)
@@ -77,52 +77,100 @@ def debounce(parent: QWidget, ms: int, slot) -> QTimer:
 
 
 class IssuesView(QGroupBox):
-    """Shows validation results and offers to apply the suggested fixes."""
+    """Validation results: a one-line summary that opens to the full list.
+
+    It opens by itself when an error or warning appears and closes again when they are gone,
+    unless the user opened it by hand. Notes (info) alone keep it closed."""
 
     applyFixes = Signal(dict)
 
     def __init__(self, title: str = "Checks (sampling && transmission theory)"):
         super().__init__(title)
         lay = QVBoxLayout(self)
-        self.list = QListWidget()
-        self.list.setWordWrap(True)
-        self.list.setMinimumHeight(90)
-        self.list.setAlternatingRowColors(False)
-        lay.addWidget(self.list)
         row = QHBoxLayout()
-        self.summary = QLabel()
+        self.toggle = QToolButton()
+        self.toggle.setCheckable(True)
+        self.toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.toggle.setAutoRaise(True)
+        self.toggle.setToolTip("Show or hide the details")
+        self.toggle.clicked.connect(self._user_toggled)
+        self.toggle.toggled.connect(self._show_details)
+        self.summary = self.toggle                  # the summary is the toggle's text
         self.fix_btn = QPushButton("Apply suggested fixes")
         self.fix_btn.clicked.connect(self._apply)
-        row.addWidget(self.summary, 1)
+        row.addWidget(self.toggle)
+        row.addStretch(1)
         row.addWidget(self.fix_btn)
         lay.addLayout(row)
+        self.details = QLabel()
+        self.details.setWordWrap(True)
+        self.details.setTextFormat(Qt.RichText)
+        self.details.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.details.setContentsMargins(4, 0, 4, 2)
+        lay.addWidget(self.details)
         self._fixes: dict = {}
+        self._severe = False
+        self._user_open = False
         self.set_issues([])
 
+    def is_expanded(self) -> bool:
+        return self.toggle.isChecked()
+
     def set_issues(self, issues: list[Issue]) -> None:
-        self.list.clear()
         order = {ERROR: 0, WARNING: 1, INFO: 2}
         self._fixes = {}
+        rows = []
         for i in sorted(issues, key=lambda i: order[i.level]):
-            item = QListWidgetItem(f"{LEVEL_ICONS[i.level]}  {i.message}")
-            item.setForeground(QColor(LEVEL_COLORS[i.level]))
-            self.list.addItem(item)
+            rows.append(f"<p style='margin:0 0 4px 0; color:{LEVEL_COLORS[i.level]}'>"
+                        f"{LEVEL_ICONS[i.level]}&nbsp; {_html(i.message)}</p>")
             if i.level in (ERROR, WARNING):
                 for k, v in i.fix.items():
                     if v is not None:
                         self._fixes.setdefault(k, v)
         n_err = sum(i.level == ERROR for i in issues)
         n_warn = sum(i.level == WARNING for i in issues)
+        n_info = sum(i.level == INFO for i in issues)
+        parts = []
+        if n_err:
+            parts.append(f"{LEVEL_ICONS[ERROR]} {n_err} error{'s' * (n_err != 1)}")
+        if n_warn:
+            parts.append(f"{LEVEL_ICONS[WARNING]} {n_warn} warning{'s' * (n_warn != 1)}")
+        if not parts:
+            parts.append("✔ Configuration is consistent")
+        if n_info:
+            parts.append(f"{n_info} note{'s' * (n_info != 1)}")
+        self.toggle.setText("   ".join(parts))
+        color = LEVEL_COLORS[ERROR] if n_err else LEVEL_COLORS[WARNING] if n_warn else "#6bd68a"
+        self.toggle.setStyleSheet(f"QToolButton {{ color: {color}; font-weight: bold; border: none; "
+                                  f"background: transparent; }}")
+        self.toggle.setEnabled(bool(issues))
+        self.details.setText("".join(rows))
+        self.fix_btn.setVisible(bool(self._fixes))
+
+        severe = bool(n_err or n_warn)
+        if severe and not self._severe:            # a new problem: show it
+            self.toggle.setChecked(True)
+        elif not severe and not self._user_open:   # all clear: back to one line
+            self.toggle.setChecked(False)
         if not issues:
-            self.list.addItem(QListWidgetItem("✔  Configuration is consistent."))
-            self.list.item(0).setForeground(QColor("#6bd68a"))
-        self.summary.setText(f"{n_err} error(s), {n_warn} warning(s)")
-        self.summary.setStyleSheet(f"color: {LEVEL_COLORS[ERROR] if n_err else '#6bd68a'}")
-        self.fix_btn.setEnabled(bool(self._fixes))
+            self.toggle.setChecked(False)
+        self._severe = severe
+        self._show_details(self.toggle.isChecked())
+
+    def _user_toggled(self, on: bool) -> None:
+        self._user_open = on
+
+    def _show_details(self, on: bool) -> None:
+        self.toggle.setArrowType(Qt.DownArrow if on else Qt.RightArrow)
+        self.details.setVisible(on and bool(self.details.text()))
 
     def _apply(self) -> None:
         if self._fixes:
             self.applyFixes.emit(dict(self._fixes))
+
+
+def _html(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 class ModemParamsWidget(QGroupBox):

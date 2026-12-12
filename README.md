@@ -158,6 +158,10 @@ BIST loopback.
 
 ## Built-in checks
 
+Each tab's *Checks* box is a one-line summary (errors, warnings, notes). It opens by itself
+when an error or a warning appears, with **Apply suggested fixes** when a fix is known, and
+closes again when all is clear. Click the summary to open or close it.
+
 | Rule | Why |
 |---|---|
 | LO, sample rate, bandwidths, gain and attenuation inside the limits **read from the device** | Your Pluto runs in AD9364 mode: 70 MHz – 6 GHz |
@@ -217,7 +221,7 @@ FSK / QAM / OFDM, decoded files, offline decoding of a recording, the RX and spe
 tabs recording from the simulator), the fading channel (Rayleigh / Rician statistics, Jakes
 autocorrelation J0, Doppler band limits, K factor, path-gain normalization, block-split invariance
 of every filter path, exact static two-ray response, the simulator applying fading and path loss,
-links through Rician flat fading and OFDM vs single carrier in ETU, the Channel tab and summary lines), the UI (action buttons always on screen, settings restored in the next session, bad or stale saved values ignored), the theory
+links through Rician flat fading and OFDM vs single carrier in ETU, the Channel tab and summary lines), the UI (action buttons always on screen, the Checks box opening and closing, settings restored in the next session, bad or stale saved values ignored), the theory
 checks, sweep planning, power normalization, coherent tones and the start-up rule (first Pluto found, else simulator mode, never an error dialog). Tested on the Pluto: all modulations in cyclic and send-once modes
 through **digital loopback** with no checksum failures at 100 % USB throughput; sweep freshness after
 retune; full 70 MHz – 6 GHz sweep; raw IQ + demodulated-frame recording through digital loopback

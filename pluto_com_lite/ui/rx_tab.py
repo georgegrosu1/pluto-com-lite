@@ -327,6 +327,8 @@ class RxTab(QWidget):
                 s.bw = auto
         self.buf_info.setText(f"{s.buffer_size / s.fs * 1e3:.2f} ms per buffer, "
                               f"FFT bin {L.fmt_hz(s.fs / 2048)}")
+        if not self.is_running():                # idle: show the band that will be received
+            self.spec.setXRange(s.lo - s.fs / 2, s.lo + s.fs / 2, padding=0)
         issues = L.validate_rf("RX", s.lo, s.fs, s.bw, lim, streaming=True)
         issues += L.validate_rx_gain(s.gain_mode, s.gain, lim)
         radio = self.app.radio

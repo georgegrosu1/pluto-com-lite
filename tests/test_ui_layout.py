@@ -143,3 +143,47 @@ def test_reset_settings_flag_clears_the_store(qt_app, isolated_settings):
     assert shown[0].tx_tab.att.value() != -5.0
     dispose_window(shown[0])
     assert not P.store().contains("tx/att")
+
+
+def test_checks_box_is_one_line_until_something_is_wrong(qt_app):
+    from pluto_com_lite.limits import ERROR, INFO, WARNING, Issue
+    from pluto_com_lite.ui.common import IssuesView
+    v = IssuesView()
+    v.show()
+    note = Issue(INFO, "a note <with> markup")
+    warn = Issue(WARNING, "a warning", "fs", {"fs": 2e6})
+    err = Issue(ERROR, "an error")
+
+    v.set_issues([])
+    assert not v.is_expanded() and v.details.isHidden() and v.fix_btn.isHidden()
+    assert "consistent" in v.toggle.text()
+
+    v.set_issues([note, note])                   # notes only: stays one line
+    assert not v.is_expanded()
+    assert v.toggle.text().endswith("2 notes")
+    assert "&lt;with&gt;" in v.details.text()
+
+    v.set_issues([warn, note])                   # a problem appears: opens, offers the fix
+    assert v.is_expanded() and v.details.isVisible() and v.fix_btn.isVisible()
+    assert "1 warning" in v.toggle.text()
+    fixes = []
+    v.applyFixes.connect(fixes.append)
+    v.fix_btn.click()
+    assert fixes == [{"fs": 2e6}]
+
+    v.toggle.click()                             # closed by hand: stays closed for the same problem
+    v.set_issues([warn, note])
+    assert not v.is_expanded()
+    v.set_issues([err, warn])                    # still a problem: no re-open on every check
+    assert not v.is_expanded()
+    v.set_issues([note])                         # all clear
+    v.set_issues([err])                          # a new problem: opens again
+    assert v.is_expanded() and "1 error" in v.toggle.text()
+
+    v.set_issues([note])                         # all clear: closes by itself
+    assert not v.is_expanded()
+    v.toggle.click()                             # opened by hand: stays open while all is clear
+    v.set_issues([note, note])
+    assert v.is_expanded()
+    v.hide()
+    v.deleteLater()
