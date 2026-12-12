@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QGuiApplication
+from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QComboBox, QLabel, QMainWindow, QMessageBox, QPushButton,
                                QSizePolicy, QTabWidget, QToolBar, QWidget)
 
@@ -77,6 +77,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.device_tab, "Device")
         self.setCentralWidget(self.tabs)
         self.tx_state_changed.connect(self._on_tx_state)
+        self._save_on_close = True
+        self._build_menu()
 
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
@@ -88,6 +90,46 @@ class MainWindow(QMainWindow):
         self.scan(select=initial_uri)
         QTimer.singleShot(100, self, lambda: self._auto_connect(initial_uri))
         self._on_tx_state()
+
+    # ------------------------------------------------------------- menu
+    def _build_menu(self) -> None:
+        from .rx_tab import DECODE_TIP
+        m = self.menuBar().addMenu("&File")
+        m.setToolTipsVisible(True)
+        self.act_decode = m.addAction("&Decode a recording...", self._decode_recording)
+        self.act_decode.setShortcut(QKeySequence.Open)
+        self.act_decode.setToolTip(DECODE_TIP)
+        self.rx_tab.decoding_changed.connect(self._on_decoding)
+        m.addSeparator()
+        act = m.addAction("&Output folder...", lambda: self.output.browse(self))
+        act.setToolTip("Where every tab saves recordings, demodulated frames and decoded files")
+        act = m.addAction("Open output &folder", self.output.open)
+        act.setToolTip("Open the output folder in the file explorer")
+        m.addSeparator()
+        act = m.addAction("&Reset settings...", self.reset_settings)
+        act.setToolTip("Forget the saved settings: the next start uses the defaults")
+        m.addSeparator()
+        act = m.addAction("&Quit", self.close)
+        act.setShortcut(QKeySequence("Ctrl+Q"))
+        self.act_quit = act
+
+    def _decode_recording(self) -> None:
+        if not self.rx_tab.is_decoding():
+            self.tabs.setCurrentWidget(self.rx_tab)   # the results show in the Receive tab
+        self.rx_tab.decode_recording()
+
+    def _on_decoding(self, on: bool) -> None:
+        self.act_decode.setText("&Stop decoding" if on else "&Decode a recording...")
+
+    def reset_settings(self) -> None:
+        if QMessageBox.question(
+                self, "Reset settings",
+                "Forget all saved settings? The app keeps its current settings until you "
+                "close it; the next start uses the defaults.") != QMessageBox.Yes:
+            return
+        P.store().clear()
+        self._save_on_close = False
+        self.status("Saved settings cleared: the next start uses the defaults.")
 
     # ------------------------------------------------------------- settings
     def _persisted_tabs(self):
@@ -287,6 +329,7 @@ class MainWindow(QMainWindow):
         self._on_tx_state()
 
     def closeEvent(self, event) -> None:
-        self.save_settings()
+        if self._save_on_close:
+            self.save_settings()
         self.disconnect_device()
         super().closeEvent(event)

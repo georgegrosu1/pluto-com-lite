@@ -8,7 +8,7 @@ import time
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox,
                                QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
@@ -25,6 +25,9 @@ from .common import (FolderRow, IssuesView, LevelMeter, ModemParamsWidget, debou
                      labeled_check, max_size_spin, set_range_keep, spin, stat_label,
                      with_actions)
 
+DECODE_TIP = ("Demodulate and decode a saved recording (SigMF, or raw .cf32 at the Receive "
+              "tab's sample rate) with the Receive tab's packet demodulator settings. Results go "
+              "to its message list and are saved as selected in its Save to disk group.")
 BUFFER_SIZES = [1 << k for k in range(12, 21)]
 IQ_FILTER = ("IQ recordings (*.sigmf-data *.sigmf-meta *.cf32 *.bin);;"
              "SigMF (*.sigmf-data *.sigmf-meta);;Raw complex float32 (*.cf32 *.bin);;All files (*)")
@@ -37,6 +40,8 @@ def mod_name(p) -> str:
 
 
 class RxTab(QWidget):
+    decoding_changed = Signal(bool)              # a recording is being decoded (File menu)
+
     PERSIST = ("lo", "fs", "bw_auto", "bw", "gain_mode", "gain", "buf", "demod_on", "modem",
                "save_decoded", "save_demod", "rec_max")   # ui/persist.py, in restore order
 
@@ -136,13 +141,6 @@ class RxTab(QWidget):
         self.rec_label = QLabel("")
         self.rec_label.setWordWrap(True)
         self.rec_label.setStyleSheet("color: #9aa3b2")
-        self.decode_btn = QPushButton("Decode a recording...")
-        self.decode_btn.setToolTip(
-            "Demodulate and decode a saved recording (SigMF, or raw .cf32 at the sample rate "
-            "above) with the packet demodulator settings above. Results go to the message "
-            "list and are saved as selected here.")
-        self.decode_btn.clicked.connect(self.decode_recording)
-        sf.addRow(self.decode_btn)
         self.save_demod.toggled.connect(self._toggle_demod)
         lv.addWidget(save)
         lv.addStretch(1)
@@ -546,12 +544,21 @@ class RxTab(QWidget):
         self._demod_saved(w.stop_demod())
 
     # ------------------------------------------------------ offline decode
-    def decode_recording(self) -> None:
+    def is_decoding(self) -> bool:
+        return self.file_worker is not None
+
+    def stop_decoding(self) -> None:
         if self.file_worker is not None:
             self.file_worker.stop()
+
+    def decode_recording(self, path: str | None = None) -> None:
+        """File > Decode a recording: run a saved recording through the demodulator."""
+        if self.file_worker is not None:
+            self.stop_decoding()
             return
-        path, _ = QFileDialog.getOpenFileName(self, "Decode a recording", self.out_dir.path(),
-                                              IQ_FILTER)
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self, "Decode a recording",
+                                                  self.out_dir.path(), IQ_FILTER)
         if not path:
             return
         try:
@@ -576,12 +583,15 @@ class RxTab(QWidget):
         self.file_worker = FileDecodeWorker(path, self.modem.params(), fs, demod)
         self.file_worker.frame.connect(self._on_frame)
         self.file_worker.message.connect(self._on_message)
+        name = os.path.basename(path)
         self.file_worker.progress.connect(
-            lambda v: self.decode_btn.setText(f"Decoding... {v:.0%}  (click to stop)"))
+            lambda v: self.rec_label.setText(f"Decoding {name}... {v:.0%}  "
+                                             f"(File > Stop decoding)"))
         self.file_worker.error.connect(lambda m: QMessageBox.warning(self, "Decode", m))
         self.file_worker.summary.connect(self._on_decode_summary)
         self.file_worker.finished.connect(self._on_decode_finished)
         self.file_worker.start()
+        self.decoding_changed.emit(True)
         self.app.status(f"Decoding {os.path.basename(path)} ({len(x) / fs:.2f} s at "
                         f"{L.fmt_sps(fs)})")
 
@@ -596,7 +606,7 @@ class RxTab(QWidget):
 
     def _on_decode_finished(self) -> None:
         self.file_worker = None
-        self.decode_btn.setText("Decode a recording...")
+        self.decoding_changed.emit(False)
 
     def _on_frame(self, f) -> None:
         self._last_q = f"{f.snr_db:.1f} dB / {f.cfo_hz:+.0f} Hz"

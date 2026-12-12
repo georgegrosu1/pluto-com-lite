@@ -48,7 +48,7 @@ The screenshots below were taken in simulator mode (`run.bat --sim`).
 |---|---|
 | **Transmit** | Carrier, sample rate, RF filter, attenuation, digital peak level. Signals: **data packets** (a typed message, a text file, an image, a sound file or any file, see [Sending files](#sending-files)), CW tone, two-tone, band-limited noise, chirp. Mode: repeat forever (cyclic buffer) or send once (streamed). Shows a preview of the encoded file (image, playable audio), the waveform's spectrum and time trace, the payload size and airtime, the occupied bandwidth, PAPR and a rough output power. |
 | **Channel** | Simulator mode only. Sets the simulated channel (fading, delay profile, Doppler, path loss, frequency offset) and shows it live: |H(f)|, path gains, |H(f, t)| waterfall, fade depth over time, coherence time / bandwidth and checks against the TX signal (see [Channel simulator](#channel-simulator-simulator-mode)). |
-| **Receive** | Live spectrum, time trace, constellation (PSK/QAM) or FM-discriminator trace (FSK), level meter with ADC-clip indicator, AGC gain, RSSI, USB throughput, carrier offset, SNR, frame counters, FEC in use and bits it corrected, progress of a file being received. Text, images (with a preview) and audio (with a Play button) are rebuilt; double-click a row to open the file. **Saves** the decoded files, the demodulated frames and the raw IQ, and decodes saved recordings (see [Saving to disk](#saving-to-disk)). Simulator mode: a one-line summary of the channel with an *Edit…* button that opens the Channel tab. |
+| **Receive** | Live spectrum, time trace, constellation (PSK/QAM) or FM-discriminator trace (FSK), level meter with ADC-clip indicator, AGC gain, RSSI, USB throughput, carrier offset, SNR, frame counters, FEC in use and bits it corrected, progress of a file being received. Text, images (with a preview) and audio (with a Play button) are rebuilt; double-click a row to open the file. **Saves** the decoded files, the demodulated frames and the raw IQ, and decodes saved recordings (File menu, see [Saving to disk](#saving-to-disk)). Simulator mode: a one-line summary of the channel with an *Edit…* button that opens the Channel tab. |
 | **Spectrum analyzer** | Start/stop or centre/span, presets. Spans wider than the instantaneous bandwidth are swept and stitched automatically. Settings: FFT size → RBW, window, averaging, live / average / max-hold traces, peak marker, auto scale. The less used settings (window, averages, usable fraction, DC suppression; colormap and waterfall history) are folded under *Advanced* and *Waterfall*, with a summary of their values. **2D** view: trace + waterfall. **3D** view: OpenGL surface (frequency × time × power). **Records the raw IQ** of every capture (SigMF, one capture segment per sweep step). **Centre on TX carrier** gives a gap-free waterfall of the transmitted signal. Simulator mode: the same channel summary line. |
 | **Device** | Model, firmware and limits read from the device, temperature, TX state, **loopback** (digital TX→RX for zero-emission testing), XO correction, a summary of the theory. |
 
@@ -87,7 +87,8 @@ ADPCM, and a text file arrived byte-identical.
 
 The Receive and Spectrum analyzer tabs have a **Save to disk** group. Everything goes to one
 **output folder** (default `received/`, git-ignored), shared by every tab: change it in either
-tab and the other follows.
+tab, or with File → *Output folder...*, and the other follows. File → *Open output folder*
+opens it in the file explorer.
 
 | What | Where | Content |
 |---|---|---|
@@ -99,8 +100,9 @@ tab and the other follows.
   "armed") so the recording starts with the first sample; *Single sweep* then records exactly one
   sweep. The recording stops by itself at the size limit (default 2048 MB; 1 MSPS = 8 MB/s) or when
   the sample rate changes (a SigMF file has one sample rate); a retune starts a new capture segment.
-* **Decode a recording...** runs a saved recording (SigMF, or a raw `.cf32` at the sample rate set in
-  the tab) through the same demodulator, with the tab's demodulator settings. The messages appear
+* **File → Decode a recording...** (Ctrl+O) runs a saved recording (SigMF, or a raw `.cf32` at the
+  Receive tab's sample rate) through the same demodulator, with the Receive tab's demodulator
+  settings, and shows the progress in its status line (File → *Stop decoding* stops it). The messages appear
   in the list and are saved as selected; with *Demodulated frames* on, the frames are saved too.
   Capture segments are treated as discontinuities (the receiver restarts at each one).
 * Read a recording in Python with `pluto_com_lite.recording.read_iq(path)` (returns the samples,
@@ -222,7 +224,7 @@ FSK / QAM / OFDM, decoded files, offline decoding of a recording, the RX and spe
 tabs recording from the simulator), the fading channel (Rayleigh / Rician statistics, Jakes
 autocorrelation J0, Doppler band limits, K factor, path-gain normalization, block-split invariance
 of every filter path, exact static two-ray response, the simulator applying fading and path loss,
-links through Rician flat fading and OFDM vs single carrier in ETU, the Channel tab and summary lines), the UI (action buttons always on screen, the Checks box opening and closing, the folded analyzer settings, one output folder for every tab, settings restored in the next session, bad or stale saved values ignored), the theory
+links through Rician flat fading and OFDM vs single carrier in ETU, the Channel tab and summary lines), the UI (action buttons always on screen, the Checks box opening and closing, the folded analyzer settings, one output folder for every tab, the File menu, settings restored in the next session, bad or stale saved values ignored), the theory
 checks, sweep planning, power normalization, coherent tones and the start-up rule (first Pluto found, else simulator mode, never an error dialog). Tested on the Pluto: all modulations in cyclic and send-once modes
 through **digital loopback** with no checksum failures at 100 % USB throughput; sweep freshness after
 retune; full 70 MHz – 6 GHz sweep; raw IQ + demodulated-frame recording through digital loopback
@@ -235,7 +237,8 @@ recorded sweep.
   message or file to send, the analyzer range and display, the simulated channel, the output
   folders, the window size, the splitters and the open tab. TX always starts off. Not kept: the
   loopback mode and XO correction (they belong to one device) and the 3D view. They are stored
-  per user (the registry on Windows); `--reset-settings` clears them.
+  per user (the registry on Windows); File → *Reset settings...* or `--reset-settings` clears
+  them.
 * **Testing without radiating:** Device tab → Loopback = Digital. TX samples go straight to RX
   inside the AD936x.
 * Stopping TX sets −89.75 dB attenuation and powers down the TX LO, so there is no LO leakage.

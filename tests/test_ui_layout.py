@@ -258,3 +258,63 @@ def test_one_output_folder_for_every_tab(qt_app, monkeypatch, sim_window, tmp_pa
         assert win3.output.path() == str(tmp_path / "old")
     finally:
         dispose_window(win3)
+
+
+def test_file_menu(qt_app, monkeypatch, sim_window, tmp_path, isolated_settings):
+    import time
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from pluto_com_lite import recording as R
+    from test_recording import FS, PARAMS, noisy, waveform
+    win = sim_window
+    menu = win.menuBar().actions()[0].menu()
+    names = [a.text().replace("&", "") for a in menu.actions() if not a.isSeparator()]
+    assert names == ["Decode a recording...", "Output folder...", "Open output folder",
+                     "Reset settings...", "Quit"]
+    assert win.act_decode.shortcut().toString() == "Ctrl+O"
+    assert win.act_quit.shortcut().toString() == "Ctrl+Q"
+    assert not hasattr(win.rx_tab, "decode_btn")         # moved out of the Save to disk group
+
+    # Output folder...
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory",
+                        staticmethod(lambda *a, **k: str(tmp_path / "menu_out")))
+    next(a for a in menu.actions() if a.text() == "&Output folder...").trigger()
+    assert win.rx_tab.out_dir.path() == str(tmp_path / "menu_out")
+
+    # Decode a recording...: opens the Receive tab, decodes, saves the message
+    p = PARAMS["QPSK"]
+    text = "decoded through the File menu ".encode() * 10
+    _, tx = waveform(p, text)
+    rec = R.SigMFRecorder(str(tmp_path / "rec"), FS)
+    rec.capture(433.92e6)
+    rec.write(noisy(tx))
+    rec.close()
+    rx = win.rx_tab
+    rx.modem.set_params(p)
+    rx.fs.setValue(FS / 1e6)
+    win.tabs.setCurrentWidget(win.tx_tab)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName",
+                        staticmethod(lambda *a, **k: (rec.data_path, "")))
+    states = []
+    rx.decoding_changed.connect(states.append)
+    win.act_decode.trigger()
+    assert win.tabs.currentWidget() is rx
+    assert win.act_decode.text() == "&Stop decoding"
+    t0 = time.time()
+    while rx.is_decoding() and time.time() - t0 < 20:
+        qt_app.processEvents()
+        time.sleep(0.01)
+    qt_app.processEvents()
+    assert states == [True, False]
+    assert win.act_decode.text() == "&Decode a recording..."
+    assert rx.table.rowCount() == 1
+    assert (tmp_path / "menu_out" / "messages.txt").read_text(encoding="utf-8").count(
+        "decoded through the File menu") == 10
+
+    # Reset settings...: the store is cleared and not written again on close
+    win.save_settings()
+    assert "[tx]" in isolated_settings.read_text()
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    win.reset_settings()
+    win.close()
+    from pluto_com_lite.ui import persist as P
+    assert P.store().allKeys() == []
