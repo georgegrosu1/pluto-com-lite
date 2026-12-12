@@ -201,21 +201,103 @@ shows the coherence time (0.423 / f_d), the rms delay spread and coherence bandw
 than the coherence time, a signal wider than the coherence bandwidth (single carrier: ISI; OFDM:
 fine while the longest delay fits in the cyclic prefix), f_d < fs / 10.
 
-A typical session:
-
-1. **Transmit:** pick a text, image or sound file, its source encoding, FEC and modulation, then
-   *Start TX*.
-2. **Channel:** choose the fading and delay profile; the checks say whether the signal will
-   suffer from it.
-3. **Spectrum analyzer:** *Centre on TX carrier*, *Run*, and watch the signal evolve in the
-   trace and waterfall; *Record raw IQ* saves the faded signal (SigMF).
-4. **Receive:** already set to the transmitted signal (*Follow the Transmit tab*); choose what
-   to save (raw IQ, demodulated frames, decoded files), *Start RX*. The constellation, SNR and frame counters
-   show the effect of the channel.
+For a complete session (load a file, set the channel, watch it, save raw / demodulated / decoded
+results) see [End-to-end simulation](#end-to-end-simulation-walkthrough).
 
 Recordings made in simulator mode store the channel settings in their metadata
 (`pluto:sim_channel`). The digital loopback (Device tab) bypasses the channel, like the AD936x
 BIST loopback.
+
+## End-to-end simulation (walkthrough)
+
+This walkthrough sends a file through a simulated fading channel and saves everything along the
+way: the faded signal as raw IQ, the demodulated frames and the decoded file. No hardware is
+needed. The settings below were checked with an image, a sound file and a typed text: all three
+were decoded through the channel within a few seconds.
+
+**0. Start in simulator mode.** `run.bat --sim` (or plain `run.bat` without a Pluto attached).
+The **Channel** tab appears between Transmit and Receive.
+
+**1. Transmit: load the data and choose how it is sent.**
+
+| Setting | Value |
+|---|---|
+| Signal | *Data packets* |
+| 1. Payload | *File (text / image / sound / any)* → **Browse...**: an image (`.png`, `.jpg`, ...), a sound file (`.wav`, `.flac`, `.ogg`, `.mp3`, ...) or a text file. Or *Typed message* and type the text. |
+| 2. Source encoding | Image: *Max size* 320 px, *Format* JPEG, *Quality* 60. The preview shows what the receiver will get. Sound: *Sample rate* 8000 Hz, *Codec* IMA ADPCM 4-bit, *Max duration* a few seconds. Text: *Compress (zlib)*. |
+| 3. Channel coding | *FEC* Golay (24,12), *Interleave* on: corrects bit errors and spreads error bursts from fades. |
+| 4. Modulation | *OFDM*, *FFT size* 64, *Cyclic prefix* 1/4, *Used subcarriers* 48, *Pilot every* 8, *Subcarrier mod.* QPSK. With the default 1 MSPS sample rate it occupies 766 kHz. |
+| Transmission | *Repeat continuously (cyclic buffer)*: a fragment lost in a fade arrives again on the next pass. |
+
+*Derived* shows the payload size, the number of frames and the time per pass. Press **Start TX** (F5).
+
+**2. Channel: set the fading.**
+
+| Setting | Value |
+|---|---|
+| Fading | *Rayleigh* |
+| Type | *Frequency selective (multipath)* |
+| Delay profile | *3GPP EVA (vehicular, 2.51 us)* |
+| Max Doppler | 5 Hz (≈ 12.4 km/h at 433.92 MHz) |
+| Path loss | 40 dB (the default 1.234 kHz frequency offset can stay) |
+
+The text under the settings explains the result: coherence time ≈ 85 ms, rms delay spread
+357 ns, coherence bandwidth ≈ 561 kHz. That is narrower than the 766 kHz signal, so the channel
+is frequency selective for it. OFDM handles that because the longest echo (2.5 µs) fits in the
+16 µs cyclic prefix. The plots show |H(f)| moving across the signal's band, the path gains, the
+|H(f, t)| waterfall and the fade depth over time. *New channel realization* gives the same
+statistics with new random fades.
+
+**3. Spectrum analyzer: watch the faded signal and record it.**
+
+1. **Centre on TX carrier**: centre = TX carrier, span = 0.75 × the TX sample rate, so every
+   capture is one gap-free block.
+2. Press **⏺ Record** (Ctrl+R) to arm it, then **Run** (F5). The notches of the channel drift
+   through the signal in the trace and the waterfall.
+3. After a few seconds press **Stop** (F5). The recording closes: at 1 MSPS it grows by 8 MB/s.
+
+**4. Receive: demodulate, decode and save.**
+
+1. *Follow the Transmit tab* is ticked, so the carrier, sample rate and OFDM settings already match
+   the transmitter.
+2. In *Save to disk*, keep *Decoded messages and files* on, tick *Demodulated frames*, and press
+   **⏺ Record raw IQ** to arm it.
+3. Press **Start RX** (F5). This also stops the analyzer if it is still running (both use the
+   one receive chain). Watch the SNR, the frame counters (*ok / CRC / hdr*), *Bits fixed by FEC*
+   and the constellation. The file appears in *Received messages* once all its fragments have
+   arrived: images show a preview, sound gets a *Play* button, double-click opens the file.
+4. Press **Stop RX** (F5). This closes the recording and the demodulated-frame files.
+
+**5. The results.** They are in the output folder (default `received/`; **File → Open output
+folder**):
+
+| File | Content |
+|---|---|
+| `rx_<time>_<LO>_<fs>.sigmf-data` + `.sigmf-meta` | Raw IQ as the receiver got it (after the channel). Every decoded frame is an annotation (e.g. `file #82 16/20 ok`, SNR, CFO) and the channel settings are stored under `pluto:sim_channel`. |
+| `spectrum_<time>_<range>_<fs>.sigmf-data` + `.sigmf-meta` | Raw IQ recorded by the analyzer, one capture segment per block, with the channel settings. |
+| `demod_<time>_<LO>/` | `symbols.cf32` (each frame's equalized symbols), `payloads.bin` (decoded payloads), `frames.csv` (one row per frame: CRC, fragment, FEC corrections, SNR, CFO, ...) and `meta.json` (receiver and channel settings). |
+| `<file name>` / `messages.txt` | The decoded file under its own name (e.g. `banner.jpg`, `tone.wav`); typed text is appended to `messages.txt`. |
+
+**6. Replay and analyze offline.** **File → Decode a recording...** (Ctrl+O) runs a saved
+`rx_*.sigmf-data` through the demodulator again with the Receive tab's settings, for example with
+other demodulator settings. In Python, `pluto_com_lite.recording.read_iq(path)` returns the
+samples, the sample rate and the metadata. Any SigMF tool (GNU Radio, inspectrum, ...) opens them
+too.
+
+**Things to try**
+
+* **Single carrier vs OFDM:** set *Delay profile* to *3GPP ETU (urban, 5 us)* (coherence
+  bandwidth ≈ 202 kHz) and the modulation to *QPSK* at 250 kBd (337.5 kHz wide). The Channel tab
+  warns about inter-symbol interference (there is no single-carrier equalizer), and many more frames
+  fail their CRC than with OFDM in the same channel. (In EVA, QPSK at 250 kBd is still "nearly
+  flat".)
+* **Faster fading:** raise *Max Doppler* to 50–150 Hz. The coherence time drops to 8.5–2.8 ms
+  against a 2 ms OFDM frame, and the checks warn that the gain and phase change within a frame.
+* **Flat fading:** set *Type* to *Flat*. The whole band fades together, and deep fades drop whole
+  frames. The fade-depth plot shows when.
+* **Weaker signal:** raise *Path loss* step by step (50, 55, 60 dB). The SNR in the Channel tab
+  drops, *Bits fixed by FEC* grows, then frames are lost.
+* **Direct path:** use *Rician* with a *Rician K* of 5–10 for a link with line of sight.
 
 ## Built-in checks
 
