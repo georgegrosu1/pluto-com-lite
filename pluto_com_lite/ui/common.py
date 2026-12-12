@@ -5,7 +5,7 @@ from __future__ import annotations
 import pyqtgraph as pg
 import os
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                                QFrame, QGroupBox, QHBoxLayout, QLabel, QLayout, QLineEdit,
@@ -433,35 +433,68 @@ def stat_label(text: str = "-") -> QLabel:
     return lbl
 
 
-class FolderRow(QWidget):
-    """Output folder: editable path, Browse... and Open buttons."""
+class OutputFolder(QObject):
+    """The one folder where every tab saves (recordings, demodulated frames, decoded files)."""
 
-    def __init__(self, default: str, tip: str = "Where recordings and decoded files are saved"):
+    changed = Signal(str)
+
+    def __init__(self, default: str):
         super().__init__()
+        self._path = default
+
+    def path(self) -> str:
+        return os.path.abspath(os.path.expanduser(self._path.strip() or "."))
+
+    def text(self) -> str:
+        return self._path
+
+    def set(self, path: str) -> None:
+        if path != self._path:
+            self._path = path
+            self.changed.emit(path)
+
+    def browse(self, parent: QWidget | None = None) -> None:
+        d = QFileDialog.getExistingDirectory(parent, "Output folder", self.path())
+        if d:
+            self.set(d)
+
+    def open(self) -> None:
+        os.makedirs(self.path(), exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(self.path()))
+
+
+class FolderRow(QWidget):
+    """Shows and edits the shared output folder: path, Browse... and Open."""
+
+    def __init__(self, folder: OutputFolder,
+                 tip: str = "Where recordings and decoded files are saved. "
+                            "The same folder is used by every tab (also File > Output folder)."):
+        super().__init__()
+        self.folder = folder
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        self.edit = QLineEdit(default)
+        self.edit = QLineEdit(folder.text())
         self.edit.setToolTip(tip)
         browse = QPushButton("Browse...")
-        browse.clicked.connect(self._browse)
+        browse.clicked.connect(lambda: folder.browse(self))
         opn = QPushButton("Open")
         opn.setToolTip("Open the folder in the file explorer")
         opn.clicked.connect(self.open)
         lay.addWidget(self.edit, 1)
         lay.addWidget(browse)
         lay.addWidget(opn)
+        self.edit.textEdited.connect(folder.set)
+        folder.changed.connect(self._show)
+
+    def _show(self, path: str) -> None:
+        if self.edit.text() != path:
+            self.edit.setText(path)
 
     def path(self) -> str:
-        return os.path.abspath(os.path.expanduser(self.edit.text().strip() or "."))
-
-    def _browse(self) -> None:
-        d = QFileDialog.getExistingDirectory(self, "Output folder", self.path())
-        if d:
-            self.edit.setText(d)
+        return self.folder.path()
 
     def open(self) -> None:
-        os.makedirs(self.path(), exist_ok=True)
-        QDesktopServices.openUrl(QUrl.fromLocalFile(self.path()))
+        self.folder.open()
 
 
 def max_size_spin(default_mb: int = 2048) -> QSpinBox:

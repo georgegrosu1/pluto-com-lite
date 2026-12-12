@@ -60,7 +60,7 @@ def test_settings_are_restored_in_the_next_session(qt_app, monkeypatch, tmp_path
     rx.lo.setValue(868.3)
     rx.gain.setValue(55)
     rx.save_demod.setChecked(True)
-    rx.out_dir.edit.setText(str(tmp_path / "rx_out"))
+    win.output.set(str(tmp_path / "rx_out"))
     sa.preset.setCurrentText("Custom")
     sa.start_f.setValue(860)
     sa.stop_f.setValue(870)
@@ -81,7 +81,7 @@ def test_settings_are_restored_in_the_next_session(qt_app, monkeypatch, tmp_path
     assert (p.modulation, p.symbol_rate, p.rolloff) == ("16QAM", 100e3, 0.25)
     assert rx.lo.value() == pytest.approx(868.3) and rx.gain.value() == pytest.approx(55)
     assert rx.save_demod.isChecked()
-    assert rx.out_dir.path() == str(tmp_path / "rx_out")
+    assert rx.out_dir.path() == sa.out_dir.path() == str(tmp_path / "rx_out")
     assert (sa.start_f.value(), sa.stop_f.value()) == (860, 870)
     assert sa.cmap.currentText() == "viridis"
     cfg = win.channel.cfg
@@ -224,3 +224,37 @@ def test_spectrum_advanced_settings_are_folded_away(qt_app, monkeypatch, sim_win
     finally:
         dispose_window(win2)
     win.hide()
+
+
+def test_one_output_folder_for_every_tab(qt_app, monkeypatch, sim_window, tmp_path,
+                                         isolated_settings):
+    from PySide6.QtTest import QTest
+    win = sim_window
+    rx, sa = win.rx_tab, win.spectrum_tab
+    target = str(tmp_path / "typed")
+    rx.out_dir.edit.clear()
+    QTest.keyClicks(rx.out_dir.edit, target)            # typed in the Receive tab ...
+    assert win.output.path() == target
+    assert sa.out_dir.edit.text() == target             # ... shows in the analyzer too
+    assert sa.out_dir.path() == target
+
+    win.output.set(str(tmp_path / "picked"))            # e.g. Browse... or the File menu
+    assert rx.out_dir.edit.text() == sa.out_dir.edit.text() == str(tmp_path / "picked")
+
+    win.save_settings()
+    win2 = _new_window(monkeypatch)
+    try:
+        assert win2.output.path() == str(tmp_path / "picked")
+    finally:
+        dispose_window(win2)
+
+    from pluto_com_lite.ui import persist as P           # older saves: one folder per tab
+    qs = P.store()
+    qs.remove("output/dir")
+    qs.setValue("rx/out_dir", str(tmp_path / "old"))
+    qs.sync()
+    win3 = _new_window(monkeypatch)
+    try:
+        assert win3.output.path() == str(tmp_path / "old")
+    finally:
+        dispose_window(win3)

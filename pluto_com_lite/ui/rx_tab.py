@@ -25,7 +25,6 @@ from .common import (FolderRow, IssuesView, LevelMeter, ModemParamsWidget, debou
                      labeled_check, max_size_spin, set_range_keep, spin, stat_label,
                      with_actions)
 
-RECEIVED_DIR = R.DEFAULT_DIR
 BUFFER_SIZES = [1 << k for k in range(12, 21)]
 IQ_FILTER = ("IQ recordings (*.sigmf-data *.sigmf-meta *.cf32 *.bin);;"
              "SigMF (*.sigmf-data *.sigmf-meta);;Raw complex float32 (*.cf32 *.bin);;All files (*)")
@@ -39,7 +38,7 @@ def mod_name(p) -> str:
 
 class RxTab(QWidget):
     PERSIST = ("lo", "fs", "bw_auto", "bw", "gain_mode", "gain", "buf", "demod_on", "modem",
-               "save_decoded", "save_demod", "rec_max", "out_dir")   # ui/persist.py, in restore order
+               "save_decoded", "save_demod", "rec_max")   # ui/persist.py, in restore order
 
     def __init__(self, app):
         super().__init__()
@@ -109,7 +108,7 @@ class RxTab(QWidget):
 
         save = QGroupBox("Save to disk")
         sf = QFormLayout(save)
-        self.out_dir = FolderRow(RECEIVED_DIR)
+        self.out_dir = FolderRow(self.app.output)
         sf.addRow("Folder", self.out_dir)
         self.save_decoded = labeled_check(
             "Decoded messages and files", True,

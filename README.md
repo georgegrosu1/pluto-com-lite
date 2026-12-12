@@ -85,8 +85,9 @@ ADPCM, and a text file arrived byte-identical.
 
 ## Saving to disk
 
-The Receive and Spectrum analyzer tabs have a **Save to disk** group with an output folder
-(default `received/`, git-ignored).
+The Receive and Spectrum analyzer tabs have a **Save to disk** group. Everything goes to one
+**output folder** (default `received/`, git-ignored), shared by every tab: change it in either
+tab and the other follows.
 
 | What | Where | Content |
 |---|---|---|
@@ -221,7 +222,7 @@ FSK / QAM / OFDM, decoded files, offline decoding of a recording, the RX and spe
 tabs recording from the simulator), the fading channel (Rayleigh / Rician statistics, Jakes
 autocorrelation J0, Doppler band limits, K factor, path-gain normalization, block-split invariance
 of every filter path, exact static two-ray response, the simulator applying fading and path loss,
-links through Rician flat fading and OFDM vs single carrier in ETU, the Channel tab and summary lines), the UI (action buttons always on screen, the Checks box opening and closing, the folded analyzer settings, settings restored in the next session, bad or stale saved values ignored), the theory
+links through Rician flat fading and OFDM vs single carrier in ETU, the Channel tab and summary lines), the UI (action buttons always on screen, the Checks box opening and closing, the folded analyzer settings, one output folder for every tab, settings restored in the next session, bad or stale saved values ignored), the theory
 checks, sweep planning, power normalization, coherent tones and the start-up rule (first Pluto found, else simulator mode, never an error dialog). Tested on the Pluto: all modulations in cyclic and send-once modes
 through **digital loopback** with no checksum failures at 100 % USB throughput; sweep freshness after
 retune; full 70 MHz – 6 GHz sweep; raw IQ + demodulated-frame recording through digital loopback

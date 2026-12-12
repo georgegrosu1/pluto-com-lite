@@ -9,7 +9,9 @@ from PySide6.QtWidgets import (QComboBox, QLabel, QMainWindow, QMessageBox, QPus
 
 from ..device import DeviceError, is_sim_uri, open_radio, scan_devices
 from ..limits import HwLimits
+from .. import recording as R
 from . import persist as P
+from .common import OutputFolder
 from .channel_panel import ChannelModel
 from .channel_tab import ChannelTab
 from .device_tab import DeviceTab
@@ -58,6 +60,7 @@ class MainWindow(QMainWindow):
         self.channel = ChannelModel()             # simulated propagation (simulator mode)
         self.channel.changed.connect(self._apply_channel)
         self.channel_views = []                   # refreshed when the TX settings change
+        self.output = OutputFolder(R.DEFAULT_DIR)  # where every tab saves
         self.tabs = QTabWidget()
         self.tx_tab = TxTab(self)
         self.channel_tab = ChannelTab(self)
@@ -106,6 +109,9 @@ class MainWindow(QMainWindow):
             self.channel.set(P.channel_from_json(qs.value("channel/config", "{}")))
         except (TypeError, ValueError):
             pass
+        folder = qs.value("output/dir") or qs.value("rx/out_dir")   # older saves: one per tab
+        if folder:
+            self.output.set(str(folder))
         for group, tab in self._persisted_tabs():
             P.load_tab(qs, group, tab)
         self._wanted_tab = qs.value("window/tab")
@@ -118,6 +124,7 @@ class MainWindow(QMainWindow):
         qs.setValue("window/geometry", self.saveGeometry())
         qs.setValue("window/tab", self.tabs.tabText(self.tabs.currentIndex()))
         qs.setValue("channel/config", P.channel_to_json(self.channel.cfg))
+        qs.setValue("output/dir", self.output.text())
         for group, tab in self._persisted_tabs():
             P.save_tab(qs, group, tab)
         qs.sync()

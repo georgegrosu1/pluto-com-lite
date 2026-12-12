@@ -57,7 +57,7 @@ class SpectrumTab(QWidget):
     PERSIST = ("preset", "start_f", "stop_f", "mode_ss", "mode_cs", "fs_auto", "fs", "bw_auto",
                "bw", "nfft", "window", "averages", "usable", "gain_mode", "gain", "dc", "ref",
                "rng", "cmap", "history", "show_live", "show_avg", "show_max", "show_peak",
-               "avg_n", "rec_max", "out_dir", "acq_more", "disp_more")
+               "avg_n", "rec_max", "acq_more", "disp_more")
 
     def __init__(self, app):
         super().__init__()
@@ -232,7 +232,7 @@ class SpectrumTab(QWidget):
 
         save = QGroupBox("Save to disk")
         sf = QFormLayout(save)
-        self.out_dir = FolderRow(R.DEFAULT_DIR, "Where raw IQ recordings are saved")
+        self.out_dir = FolderRow(self.app.output)
         sf.addRow("Folder", self.out_dir)
         self.rec_btn = QPushButton("⏺  Record")
         self.rec_btn.setCheckable(True)
