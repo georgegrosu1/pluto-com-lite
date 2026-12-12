@@ -5,15 +5,21 @@ ADALM-PLUTO. Every setting is checked live against sampling and transmission the
 Start, and most come with a one-click fix.
 
 ```
-run.bat            # connects to the first Pluto found (USB)
-run.bat --sim      # built-in simulator, no hardware needed
+run.bat                          # first Pluto found (USB); none attached -> simulator mode
+run.bat --sim                    # simulator mode, even with a Pluto attached
+run.bat --uri ip:192.168.2.1     # a given device; if it cannot be opened -> simulator mode
 ```
+
+`run.bat` is the only entry point. On the first start it also sets up the environment (see
+[Setup](#setup)). When no Pluto is found the app opens straight in **simulator mode**: the
+window title shows `[SIMULATOR]` and the device label is highlighted. To switch to the
+hardware later, plug in the Pluto, then **Disconnect → Scan → Connect**.
 
 ![Spectrum analyzer, 3D view of the 2.4 GHz ISM band](docs/screenshots/spectrum_3d.png)
 
 ## Screenshots
 
-The screenshots below were taken with the built-in simulator (`run.bat --sim`).
+The screenshots below were taken in simulator mode (`run.bat --sim`).
 
 **Transmit:** an image scaled down and re-encoded as JPEG (with a preview of what the receiver will get), protected with Golay FEC and sent with QPSK.
 
@@ -92,11 +98,14 @@ ADPCM, and a text file arrived byte-identical.
 
 ## Setup
 
-```
-C:\ProgramData\miniconda3\python.exe -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-conda create -p .libiio -c conda-forge libiio=0.25      # libiio.dll, found by pluto_com_lite/iio_loader.py
-```
+Run `run.bat`. On the first start it:
+
+1. creates `.venv` with Python 3.10+ (the `py` launcher, `python` on the PATH, or
+   `C:\ProgramData\miniconda3\python.exe`) and installs `requirements.txt`;
+2. if conda is found, installs libiio into `.libiio` (`libiio.dll`, found by
+   `pluto_com_lite/iio_loader.py`). Without conda the app still runs, in simulator mode only.
+   To add the hardware support later:
+   `conda create -p .libiio -c conda-forge libiio=0.25`.
 
 Use the **libiio 0.25** stack. With the Pluto's older firmware daemon (iiod 0.18), libiio 1.0 over USB
 left the TX DMA stuck ("Resource busy") and needed a Pluto reboot.
@@ -111,7 +120,7 @@ The tests cover the modem (all six modulations and all four FEC codes through a 
 frequency offset, noise and random buffer splits; FEC gain at low SNR; noise-only false
 alarms), the FEC codes (Golay minimum distance, error-correction capacity, header CRC), the
 media codecs (image formats, audio codecs with SNR limits, text, raw files, long names), the
-theory checks, sweep planning, power normalization and coherent tones. Tested on the Pluto: all modulations in cyclic and send-once modes
+theory checks, sweep planning, power normalization, coherent tones and the start-up rule (first Pluto found, else simulator mode, never an error dialog). Tested on the Pluto: all modulations in cyclic and send-once modes
 through **digital loopback** with no checksum failures at 100 % USB throughput; sweep freshness after
 retune; full 70 MHz – 6 GHz sweep.
 
@@ -127,7 +136,9 @@ retune; full 70 MHz – 6 GHz sweep.
 ## Layout
 
 ```
+run.bat              the single entry point: first-run setup, then starts the app
 pluto_com_lite/
+  app.py             command line, Qt application (started by run.bat)
   iio_loader.py      finds libiio.dll (shims ctypes.find_library)
   device.py          PlutoRadio (pyadi-iio) and SimulatedRadio, same API
   limits.py          hardware limits + the theory checks (Issue objects with fixes)

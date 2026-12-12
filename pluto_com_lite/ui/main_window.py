@@ -7,7 +7,7 @@ from PySide6.QtGui import QAction, QGuiApplication
 from PySide6.QtWidgets import (QComboBox, QLabel, QMainWindow, QMessageBox, QPushButton,
                                QSizePolicy, QTabWidget, QToolBar, QWidget)
 
-from ..device import DeviceError, open_radio, scan_devices
+from ..device import DeviceError, is_sim_uri, open_radio, scan_devices
 from ..limits import HwLimits
 from .device_tab import DeviceTab
 from .rx_tab import RxTab
@@ -15,14 +15,18 @@ from .spectrum_tab import SpectrumTab
 from .tx_tab import TxTab
 
 
+TITLE = "pluto-com-lite - ADALM-PLUTO transceiver & spectrum analyzer"
+
+
 class MainWindow(QMainWindow):
     tx_state_changed = Signal()
 
     def __init__(self, initial_uri: str | None = None):
         super().__init__()
-        self.setWindowTitle("pluto-com-lite - ADALM-PLUTO transceiver & spectrum analyzer")
+        self.setWindowTitle(TITLE)
         self.resize(1500, 950)
         self.radio = None
+        self.sim_mode = False
         self._default_limits = HwLimits(rx_lo_min=70e6, rx_lo_max=6e9, tx_lo_min=70e6,
                                         tx_lo_max=6e9, rx_bw_max=56e6, tx_bw_max=40e6)
 
@@ -66,11 +70,7 @@ class MainWindow(QMainWindow):
         self._timer.start()
 
         self.scan(select=initial_uri)
-        if initial_uri:
-            QTimer.singleShot(100, self.connect_device)
-        elif self.uri.count() and self.uri.itemText(0).startswith(("usb:", "ip:")) \
-                and self._found_hw:
-            QTimer.singleShot(100, self.connect_device)
+        QTimer.singleShot(100, self, lambda: self._auto_connect(initial_uri))
         self._on_tx_state()
 
     # ------------------------------------------------------------- helpers
@@ -124,21 +124,48 @@ class MainWindow(QMainWindow):
                                                        if found else
                                                        " - use 'sim:' for the simulator"))
 
+    def _auto_connect(self, initial_uri: str | None) -> None:
+        """Start-up: the requested device, else the first Pluto found, else the simulator."""
+        uri = initial_uri
+        if uri is None and self._found_hw:
+            uri = next((self.uri.itemText(i) for i in range(self.uri.count())
+                        if self.uri.itemText(i).startswith(("usb:", "ip:"))), None)
+        if uri and is_sim_uri(uri):
+            self.uri.setCurrentText("sim:")
+            self.connect_device(quiet=True)
+            self.status("Simulator mode (requested with --sim).", ms=20000)
+            return
+        if uri:
+            self.uri.setCurrentText(uri)
+            error = self.connect_device(quiet=True)
+            if error is None:
+                return
+            reason = f"Could not open {uri} ({error.splitlines()[0]})"
+        else:
+            reason = "No Pluto found"
+        self.uri.setCurrentText("sim:")
+        self.connect_device(quiet=True)
+        self.status(f"{reason}: running in simulator mode. Plug in the Pluto, then "
+                    "Disconnect > Scan > Connect to use the hardware.", ms=20000)
+
     def toggle_connection(self) -> None:
         if self.radio is None:
             self.connect_device()
         else:
             self.disconnect_device()
 
-    def connect_device(self) -> None:
+    def connect_device(self, quiet: bool = False) -> str | None:
+        """Open the device in the URI box. Returns None, or the error text (shown in a
+        dialog unless quiet)."""
         uri = self.uri.currentText().strip()
         QGuiApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             radio = open_radio(uri)
         except (DeviceError, Exception) as exc:
             QGuiApplication.restoreOverrideCursor()
-            QMessageBox.critical(self, "Connect", str(exc))
-            return
+            if not quiet:
+                QMessageBox.critical(self, "Connect", str(exc))
+            return str(exc) or type(exc).__name__
         QGuiApplication.restoreOverrideCursor()
         self.radio = radio
         info = radio.info()
@@ -147,8 +174,13 @@ class MainWindow(QMainWindow):
         self.uri.setEnabled(False)
         for tab in (self.tx_tab, self.rx_tab, self.spectrum_tab, self.device_tab):
             tab.on_device_changed(radio)
+        self.sim_mode = is_sim_uri(uri)
+        self.setWindowTitle(TITLE + ("  [SIMULATOR]" if self.sim_mode else ""))
+        self.conn_label.setStyleSheet("background:#6b4e16; color:white; border-radius:4px"
+                                      if self.sim_mode else "")
         self.status(f"Connected to {info.get('Model')} ({uri})")
         self._on_tx_state()
+        return None
 
     def disconnect_device(self) -> None:
         for tab in (self.tx_tab, self.rx_tab, self.spectrum_tab):
@@ -161,6 +193,9 @@ class MainWindow(QMainWindow):
         self.radio = None
         self.conn_btn.setText("Connect")
         self.conn_label.setText("  not connected  ")
+        self.conn_label.setStyleSheet("")
+        self.sim_mode = False
+        self.setWindowTitle(TITLE)
         self.uri.setEnabled(True)
         for tab in (self.tx_tab, self.rx_tab, self.spectrum_tab, self.device_tab):
             tab.on_device_changed(None)

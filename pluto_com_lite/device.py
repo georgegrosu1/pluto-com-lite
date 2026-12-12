@@ -562,8 +562,12 @@ class SimulatedRadio(RadioBase):
             return ((xr + 1j * xi) / ADC_SCALE).astype(np.complex64)
 
 
+def is_sim_uri(uri: str) -> bool:
+    return uri.strip().lower() in ("sim", "sim:", "simulator")
+
+
 def open_radio(uri: str) -> RadioBase:
-    if uri.strip().lower() in ("sim", "sim:", "simulator"):
+    if is_sim_uri(uri):
         return SimulatedRadio()
     return PlutoRadio(uri)
 

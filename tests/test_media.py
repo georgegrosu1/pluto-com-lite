@@ -47,12 +47,6 @@ def test_header_roundtrip_and_crc():
 
 
 # ----------------------------------------------------------------- media
-@pytest.fixture(scope="module")
-def qt_app():
-    from PySide6.QtGui import QGuiApplication
-    return QGuiApplication.instance() or QGuiApplication([])
-
-
 @pytest.mark.parametrize("fmt", media.IMAGE_FORMATS)
 def test_image_roundtrip(tmp_path, qt_app, fmt):
     from PySide6.QtGui import QColor, QImage
